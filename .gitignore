@@ -1,0 +1,16 @@
+/main/wifi_local.h
+/usb_ids.local.cmake
+/build*/
+/managed_components/
+/sdkconfig
+/sdkconfig.old
+/sdkconfig.bench.old
+/.vscode/
+/.idea/
+*.bin
+*.elf
+*.axf
+*.map
+*.pcap*
+*.log
+__pycache__/

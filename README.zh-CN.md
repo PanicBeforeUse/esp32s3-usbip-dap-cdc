@@ -1,0 +1,218 @@
+# ESP32-S3 USB/IP · CMSIS-DAP v2 + CDC-ACM
+
+**用一块 ESP32-S3 给 STM32 无线烧录、收发串口数据。** 电脑连上探针的 Wi-Fi 后，用 USB/IP 把它导入 Windows，就能看到一个 CMSIS-DAP v2 调试器和一个标准 COM 串口（CDC-ACM）。电脑需要 USB/IP 驱动，无需专用无线接收器。
+
+**实验版** · 参考台架为 Windows 11、16 MiB Flash 的 ESP32-S3 和 STM32F103C8T6。原台架固件通过了无线下载、读回、原程序恢复和逐条串口收发。**本仓库改为自填 USB 编号后，已完成构建和离线检查，新镜像仍待上板。**
+
+[首次安装](#首次安装) · [已有探针](#接线) · [无线连接](#连接探针) · [验证收发与下载](#首次验证) · [常见问题](#常见问题) · [实测范围](VALIDATION.md) · [English](README.md)
+
+## 什么时候用
+
+**小车能跑多远，别让 USB 线说了算。**
+
+备战电赛，小车一进弯就跑偏。你想看看左右轮的速度曲线，可车还没跑到弯道，USB 线就到头了。
+
+改两行代码，又得把车抱回来，插上调试器、烧录、拔线，再把车放回起点？给电机上电前，还要检查一遍 USB 隔离器，担心接错线，电流沿着 USB 线倒灌，把电脑主板也搭进去？
+
+**试试这款 ESP32-S3 无线调试器。让探针跟着小车走，电脑留在桌上。**
+
+用一块带 16 MiB Flash 的 ESP32-S3 开发板和几根杜邦线就能搭起来，面包板可选。把探针固定在主控旁边，接好调试线和串口线，由车侧供电。电脑通过 Wi-Fi 连接探针。
+
+- **一个虚拟 USB 设备，两个接口。** 在 Windows 上导入一次，就能得到 CMSIS-DAP v2 调试器和标准 COM 串口，省下一块无线串口模块。
+- **行驶时看曲线，停稳后刷程序。** 让主控通过串口发送左右轮速，试试在 [VOFA+](https://vofa.plus/) 里打开新增的 COM 口，按主控的数据格式绘图。小车停稳、禁用电机驱动后，就能无线烧录下一版程序。
+- **把重复操作交给 Codex。** 推荐搭配 VS Code、Arm Keil Studio 和 [CMSIS Developer Assistant](https://marketplace.visualstudio.com/items?itemName=Arm.cmsis-developer-assistant)。让 Codex 帮你改代码，通过模型上下文协议（MCP）调用构建工具，等你确认写入目标和范围后再烧录、核对串口应答。
+
+```text
++------------ PC ------------+
+|      Codex (optional)      |
+|             | MCP          |
+|  VS Code + Arm Keil Studio |
+|             |              |
+|      USB/IP client         |
++-------------+--------------+
+              | Wi-Fi
++-------------+--------------+
+|          ESP32-S3          |
+|         /        \         |
+|       SWD        UART      |
+|         \        /         |
+|           STM32            |
+| Mobile device, local power |
++----------------------------+
+```
+
+> **少一根 USB 线，少一条导电路径。** 车侧独立供电，且没有其他电源、线缆或仪器把两侧连通时，电脑与小车之间没有直接电气连接。探针和主控仍然共地，接线错误可能同时损坏两者。本项目没有隔离耐压或设备保护评级，不能替代有明确防护要求的 USB 隔离器。
+
+[已有实测](VALIDATION.md)来自静止台架。本版探针与 VOFA+ 的兼容性、移动时的通信距离和抗干扰能力仍待验证。正式参赛前请核对当届规则对无线通信、联网和 AI 工具的要求。
+
+## 选工具
+
+| 你想做什么 | 推荐组合 |
+|---|---|
+| 首次制作探针 | Git + [ESP-IDF 6.1](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/get-started/index.html)，通过 USB 线给 ESP32-S3 安装固件 |
+| 日常开发 STM32 | Windows 11 + [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1) + VS Code + [Arm Keil Studio Pack](https://marketplace.visualstudio.com/items?itemName=Arm.keil-studio-pack)。也可用 Keil µVision 搭配串口助手 |
+| 让 AI 协助操作（可选） | 在 VS Code 加装 [CMSIS Developer Assistant](https://marketplace.visualstudio.com/items?itemName=Arm.cmsis-developer-assistant)，让 Codex 通过模型上下文协议（MCP）调用构建、下载和串口工具，减少切换窗口和手动抄录结果 |
+
+MCP 运行在电脑上。已有探针、只用串口时，电脑端仅需 USB/IP 客户端、驱动和串口助手。使用云端 AI 时，给电脑另留一条上网路径。建议在连接探针热点前下载好依赖、驱动和器件包。
+
+> **给 AI 助手的首次检查提示词**
+>
+> 先只读核对本仓库的配置和验证范围。列出两块板各自的固件、已识别的端口、缺少的依赖和可行的恢复办法。不要输出口令。缺少 USB 编号时不要代填。写入前告诉我目标、镜像、擦除范围与备份校验结果，未经授权不要擦除或写入。
+
+## 首次安装
+
+**先检查 USB 编号。** 构建需要有权使用的厂商编号（VID）及该厂商分配的产品编号（PID）。通过 Wi-Fi 导入后，Windows 仍会用它们识别设备。源码许可不授予上游编号的使用权，模板特意留空。没有可用编号时可以先克隆并做[离线检查](VALIDATION.md#offline-check)，无需连接板子。参见 [USB-IF 编号政策](https://usb.org/usb-if-policy-regarding-vendor-id-numbers-vids)和 [Keil 默认编号说明](https://www.keil.com/pack/Doc/MW/USB/html/group__usbd.html)。
+
+### 1. 从 GitHub 获取源码
+
+在已启用 ESP-IDF 6.1 的 PowerShell 中进入存放项目的父目录。复制本页 **Code → HTTPS** 的仓库地址。请用 Git 克隆以取得固定的 `corsacOTA` 子模块，直接下载 ZIP 会缺少子模块内容。
+
+```powershell
+$repo = Read-Host '粘贴本项目的 HTTPS 克隆地址'
+git clone --recurse-submodules -- $repo esp32s3-usbip-dap-cdc
+if ($LASTEXITCODE -ne 0) { throw '克隆未完成，请检查仓库地址和子模块' }
+Set-Location esp32s3-usbip-dap-cdc
+git submodule status -- components/corsacOTA
+```
+
+子模块版本应以 `3d54797` 开头，前面没有 `-` 或 `+`。已克隆但缺子模块时，在仓库根目录运行 `git submodule update --init -- components/corsacOTA`。
+
+### 2. 填写本地配置
+
+```powershell
+if (-not (Test-Path usb_ids.local.cmake)) {
+    Copy-Item usb_ids.example.cmake usb_ids.local.cmake
+}
+if (-not (Test-Path main/wifi_local.h)) {
+    Copy-Item main/wifi_local.example.h main/wifi_local.h
+}
+```
+
+| 文件 | 配置项 | 作用及填写方式 |
+|---|---|---|
+| `usb_ids.local.cmake` | `PROBE_USB_VID` | USB 厂商编号。必填，非零，格式为 `0x` 加四位十六进制数 |
+| `usb_ids.local.cmake` | `PROBE_USB_PID` | 该厂商下的产品编号。必填，格式同上，保留前导零 |
+| `main/wifi_local.h` | `PROBE_AP_SSID` | 电脑要连接的热点名。默认 `ESP32S3-DAP`，可改为 1–32 字节 |
+| `main/wifi_local.h` | `PROBE_AP_PASSWORD` | 热点口令。去掉行首 `//`，将示例值替换为独立的 8–63 个 ASCII 字符 |
+
+编辑两个本地副本，保留[编号模板](usb_ids.example.cmake)和[热点模板](main/wifi_local.example.h)原样。两个副本已被 Git 忽略，**编译后的固件仍含热点口令**。编号格式检查不能验证授权。厂商字符串和序列号目前固定，建议一次只连接一台探针。[设备身份细节](THIRD_PARTY_NOTICES.md#usb-device-identity)
+
+### 3. 构建并检查探针固件
+
+```powershell
+idf.py -B build-bench -D SDKCONFIG=sdkconfig.bench -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench.defaults' -D IDF_TARGET=esp32s3 build
+if ($LASTEXITCODE -ne 0) { throw '构建失败，停止安装' }
+python -m esptool --chip esp32s3 image-info build-bench/wireless_esp_dap.bin
+Get-Content build-bench/flash_args
+```
+
+确认镜像适用于 ESP32-S3、16 MiB Flash，校验有效。核对本次生成的写入清单，首次安装应包括引导程序、分区表和应用。工具链版本见[构建说明](README.md#build-the-esp32-s3-firmware)。
+
+### 4. 通过 USB 线写入 ESP32-S3
+
+**这一步会覆盖探针板上的内容。** 先只接 ESP32-S3，核对容量、分区、每段写入范围和有线下载口。若板上有需保留的内容，先备份并验证可恢复。无法确认时停在上一步。下列命令沿用同一构建目录，使用 [ESP-IDF 的 flash 操作](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/tools/idf-py.html)。
+
+```powershell
+$probePort = Read-Host '输入 ESP32-S3 的有线下载口，如 COM 加数字'
+if ($probePort -notmatch '^COM[0-9]+$') { throw '请核对有线下载口' }
+idf.py -B build-bench -p $probePort flash
+```
+
+写入校验成功、开发板启动后，应能搜到你配置的热点。如需核查启动日志，参考配置从 ESP32-S3 原生 USB 控制台输出 `2.4 GHz AP` 和 `UART1 TX17 RX18 115200 8N1`。
+
+## 接线
+
+断电后连接两板。参考台架使用 **3.3 V 逻辑电平**，引脚对应[目标芯片手册](https://www.st.com/resource/en/datasheet/stm32f103c8.pdf#page=31)，下表仅列信号与地线，供电按各自板卡设计核对。串口发送接对端接收。如需断开电脑与车侧的有线连接，先核对车侧供电，再移除电脑 USB 线和其他导电路径。
+
+| ESP32-S3 探针 | STM32F103C8T6 | 作用 |
+|---|---|---|
+| GPIO11 | PA13 / SWDIO | 串行线调试（SWD）数据 |
+| GPIO12 | PA14 / SWCLK | SWD 时钟 |
+| GPIO17 / TX | PA10 / USART1 RX | 电脑 → 主控 |
+| GPIO18 / RX | PA9 / USART1 TX | 主控 → 电脑 |
+| GND | GND | 两板共地 |
+
+GPIO13 预留给复位，参考台架未接。以上引脚、串口格式及热点频道目前固定，改动需要调整固件并复测。
+
+## 连接探针
+
+**安装驱动。** 安装 [usbip-win2 客户端和驱动](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1)，按安装提示完成重启。参考版本为 0.9.8.1。给两板供电，连接自己设置的热点。热点使用 2.4 GHz 频道 1，限一台客户端。仅在可信环境使用。
+**先查现状。** 在 PowerShell 查看已导入设备。若路径不同，改成实际安装位置。
+
+```powershell
+$usbip = 'C:/Program Files/USBip/usbip.exe'
+& $usbip port
+```
+
+**导入一次。** 确认这台探针尚未导入后执行一次。记录新增的 **USB/IP 端口号**，退出时要用。
+
+```powershell
+& $usbip attach -r 192.168.4.1 -b 1-1 --once --receive-mode zero-copy
+& $usbip port
+```
+
+**核对结果。** 在 Windows 设备管理器核对 USB 复合设备的硬件 ID 与本地 VID/PID。应同时看到 WinUSB 调试接口和新增的 USB 串口。若工具按旧编号筛选，更新筛选条件。
+
+```text
+  Keil / pyOCD          Serial terminal
+       |                       |
+    WinUSB               USB Serial
+       +-----------+-----------+
+          USB/IP (usbip-win2)
+                   |
+            Wi-Fi / TCP/IP
+                   |
+        ESP32-S3 USB/IP server
+       +-----------+-----------+
+  CMSIS-DAP v2             CDC-ACM
+       | SWD                   | UART
+       +--------- STM32 -------+
+```
+
+**分清三个端口。** 有线 COM 用来安装探针固件。无线 COM 用来收发 STM32 数据。USB/IP 端口号用来管理这一次设备导入。三者分别查看，不能互换。
+
+## 首次验证
+
+**先验证连接，再决定是否改写目标板。** 只想看串口日志时，可以直接做第 2 项。
+
+1. **只读识别。** 在 Keil µVision 或 VS Code 配套的下载工具（如 pyOCD）中选择 CMSIS-DAP 和 SWD，从 100 kHz 开始。关闭自动下载，核实目标型号、连接和调试端口读数。能读到调试端口只证明通信已建立，仍需核实目标型号与容量。
+2. **双向收发。** 打开无线 COM，使用 **115200、8 位数据、无校验、1 位停止、无流控**。串口工具应置位 **DTR（数据终端就绪）**，固件据此启用转发。等目标程序启动后，发一条它支持的无副作用查询，核对回复，再发下一条。收到启动日志能验证接收方向。要验证发送方向，目标程序还得支持命令应答。
+3. **无线烧录（会改写 STM32）。** 先核实目标工程、可恢复的备份、擦除范围和下载算法。用 Keil 的 Download 或已配置的 pyOCD 下载流程写入 **STM32 工程生成的程序**。禁止把探针的 `wireless_esp_dap.bin` 写给 STM32。读回比对后启动目标程序，核对版本、心跳或新串口应答。首次用临时程序试验时，再恢复原程序并复核。实际擦除范围取决于目标工程和工具设置。
+4. **正常退出。** 关闭串口软件和调试会话，确认下方输入的是本次导入的端口号。分离后再查一次，列表中应已没有这台探针。
+
+```powershell
+& $usbip port
+$importPort = Read-Host '输入本次 USB/IP 导入端口的数字'
+if ($importPort -notmatch '^[0-9]+$') { throw '请重新核对 USB/IP 端口号' }
+& $usbip detach -p $importPort
+& $usbip port
+```
+
+## 常见问题
+
+| 现象 | 建议先做什么 |
+|---|---|
+| 构建停在 USB 编号检查 | 确认本地副本存在，两项已填，格式正确，VID 非零。编号来源不明时只做离线检查 |
+| 看到热点，找不到无线 COM | 核对驱动是否安装完成、导入列表是否有该设备，再检查复合设备下两个接口的驱动绑定 |
+| 串口打开了，第一帧无回复 | 检查目标是否在运行、无线 COM、DTR 和收发交叉接线。重开串口，等目标就绪后重试无副作用的查询 |
+| 连发时缺少应答 | 曾有四帧连发只收到一条回复，丢失位置未定。先逐条收发，未验证持续高速无损传输 |
+| Keil 退出报错或无法重进 | 保存日志，关闭两端应用并核对导入状态。曾遇到重新导入后仍需复位目标才恢复串口，复位前先保存现场 |
+| 意外断网后连不上 | 暂停写入和重复导入，保留错误信息并核对端口、供电与目标状态。自动重连和免复位恢复仍不可靠 |
+
+推荐用于可恢复的开发台架。持续交互调试曾出现应答错位。离线还发现网络发送不完整和调试队列满载时可能停滞，尚未证实它们与 Keil 异常的因果关系。VS Code 既有实测覆盖指定下载流程和逐条串口收发，默认图形界面按钮、无人值守操作和交互调试未验收。[详细记录与复测方法](VALIDATION.md)
+
+## 致谢
+
+感谢以下项目的开发者和贡献者。
+
+- [windowsair/wireless-esp8266-dap](https://github.com/windowsair/wireless-esp8266-dap) 提供了无线调试探针的固件基础。我们在此基础上增加了可与调试接口并用的原生串口透传，并通过 [PR #116](https://github.com/windowsair/wireless-esp8266-dap/pull/116) 向上游贡献了调试接口写入完成长度的修复。
+- [vadimgrn/usbip-win2](https://github.com/vadimgrn/usbip-win2) 提供了参考台架使用的 Windows USB/IP 客户端和虚拟 USB 驱动，让电脑通过 Wi-Fi 识别探针的调试接口和串口。
+- [cezanne/usbip-win](https://github.com/cezanne/usbip-win) 的 v0.3.5 客户端用于 PR #116 的兼容性对照测试。
+
+## 许可证
+
+本项目沿用上游的 [MIT 许可证](LICENSE)，不附加其他条件。第三方组件保留各自的许可条款，详见[第三方声明](THIRD_PARTY_NOTICES.md)。Windows USB/IP 驱动需单独安装，本仓库不分发驱动。
+
+## 免责声明
+
+本项目按现状提供，不保证适用于特定用途或兼容特定设备。使用前请核对供电、电平、接线、目标设备、固件和擦写范围，备份重要数据并确认可恢复。在适用法律允许的范围内，作者和贡献者不对使用本项目导致的目标板、探针、电脑或其他设备损坏，以及程序或数据丢失等损失承担责任。

@@ -1,0 +1,4 @@
+#pragma once
+// One identity shared by the USB device descriptor and USB/IP export records.
+#define USBD0_DEV_DESC_IDVENDOR  @PROBE_USB_VID@
+#define USBD0_DEV_DESC_IDPRODUCT @PROBE_USB_PID@

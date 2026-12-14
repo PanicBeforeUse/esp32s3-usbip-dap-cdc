@@ -1,0 +1,6 @@
+* text=auto eol=lf
+/dependencies.lock -text whitespace=cr-at-eol
+/sdkconfig.bench -text whitespace=cr-at-eol
+/sdkconfig.bench.defaults -text whitespace=cr-at-eol
+/main/CMakeLists.txt -text whitespace=cr-at-eol
+/main/bench_softap.c -text whitespace=cr-at-eol
