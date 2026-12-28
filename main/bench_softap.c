@@ -1,3 +1,4 @@
+#include <stdatomic.h>
 #include <string.h>
 
 #include "esp_event.h"
@@ -6,6 +7,21 @@
 #include "esp_wifi.h"
 #include "main/wifi_configuration.h"
 #include "main/wifi_handle.h"
+#include "main/tcp_server.h"
+
+// The event task never reads or closes a socket. A rapid re-association
+// must not erase the disconnect before the server task observes it.
+static atomic_uint disconnects;
+
+static void station_left(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    atomic_fetch_add_explicit(&disconnects, 1, memory_order_relaxed);
+}
+
+unsigned wifi_disconnect_count(void)
+{
+    return atomic_load_explicit(&disconnects, memory_order_relaxed);
+}
 
 void wifi_init(void)
 {
@@ -35,6 +51,8 @@ void wifi_init(void)
     wifi.ap.max_connection = 1;
     wifi.ap.authmode = WIFI_AUTH_WPA2_PSK;
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STADISCONNECTED,
+                                               station_left, NULL));
     ESP_ERROR_CHECK(esp_wifi_start());
 
     esp_netif_ip_info_t ip = { 0 };

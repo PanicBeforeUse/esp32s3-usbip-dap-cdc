@@ -20,6 +20,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #include "main/wifi_configuration.h"
 #include "main/usbip_server.h"
 #include "main/tcp_netconn.h"
+#include "main/DAP_handle.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -55,8 +56,6 @@ typedef struct
     uint8_t type;
 } netconn_events;
 
-extern TaskHandle_t kDAPTaskHandle;
-extern int kRestartDAPHandle;
 extern uint8_t kState;
 
 struct netconn *kNetconn = NULL;
@@ -152,11 +151,17 @@ void tcp_netconn_task()
         if (events.nc->state == NETCONN_LISTEN) // If netconn is a server and receive incoming event on it
         {
             os_printf("Client incoming on server %u.\n", (uint32_t)events.nc);
+            nc_in = NULL;
             int err = netconn_accept(events.nc, &nc_in);
             if (err != ERR_OK)
             {
                 if (nc_in)
                     netconn_delete(nc_in);
+                continue;
+            }
+            if (!dap_session_ready()) {
+                close_tcp_netconn(nc_in);
+                continue;
             }
             os_printf("New client is %u.\n", (uint32_t)nc_in);
             ip_addr_t client_addr; // Address port
@@ -202,10 +207,7 @@ void tcp_netconn_task()
                 close_tcp_netconn(events.nc);
                 if (kState == EMULATING)
                     kState = ACCEPTING;
-                // Restart DAP Handle
-                kRestartDAPHandle = 1;
-                if (kDAPTaskHandle)
-                    xTaskNotifyGive(kDAPTaskHandle);
+                dap_end_session();
             }
         }
     }

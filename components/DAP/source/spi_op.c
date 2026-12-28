@@ -84,14 +84,16 @@ __STATIC_FORCEINLINE int div_round_up(int A, int B)
 
 /**
  * @brief Write bits. LSB & little-endian
- *        Note: No check. The pointer must be valid.
- * @param count Number of bits to be written (<= 64 bits, no length check)
+ *        The buffer must span ceil(count / 8) bytes.
+ * @param count Number of bits to be written (1..256 bits for SWJ, 1..64 for SWD)
  * @param buf Data Buf
  */
-void DAP_SPI_WriteBits(const uint8_t count, const uint8_t *buf)
+void DAP_SPI_WriteBits(uint32_t count, const uint8_t *buf)
 {
-    uint32_t data[16];
-    int nbytes, i;
+    if (count == 0U || count > 256U) return;
+
+    uint32_t data[8] = {0};
+    const int words = div_round_up(count, 32);
 
     DAP_SPI.user.usr_command = 0;
     DAP_SPI.user.usr_addr = 0;
@@ -101,10 +103,9 @@ void DAP_SPI_WriteBits(const uint8_t count, const uint8_t *buf)
     DAP_SPI.user.usr_miso = 0;
     SET_MOSI_BIT_LEN(count - 1);
 
-    nbytes = div_round_up(count, 8);
-    memcpy(data, buf, nbytes);
-
-    for (i = 0; i < nbytes; i++) {
+    // The packet can be unaligned. Use whole 32-bit writes to the SPI FIFO.
+    memcpy(data, buf, div_round_up(count, 8));
+    for (int i = 0; i < words; i++) {
         DAP_SPI.data_buf[i] = data[i];
     }
 
@@ -115,15 +116,16 @@ void DAP_SPI_WriteBits(const uint8_t count, const uint8_t *buf)
 
 /**
  * @brief Read bits. LSB & little-endian
- *        Note: No check. The pointer must be valid.
- * @param count Number of bits to be read (<= 64 bits, no length check)
+ *        The buffer must span ceil(count / 8) bytes.
+ * @param count Number of bits to be read (1..64 bits for SWD)
  * @param buf Data Buf
  */
-void DAP_SPI_ReadBits(const uint8_t count, uint8_t *buf) {
-    int i;
-    uint32_t data_buf[2];
+void DAP_SPI_ReadBits(uint32_t count, uint8_t *buf) {
+    if (count == 0U || count > 64U) return;
 
-    uint8_t * pData = (uint8_t *)data_buf;
+    uint32_t data[2];
+    const int bytes = div_round_up(count, 8);
+    const unsigned tail = count % 8U;
 
     DAP_SPI.user.usr_mosi = 0;
     DAP_SPI.user.usr_miso = 1;
@@ -140,15 +142,12 @@ void DAP_SPI_ReadBits(const uint8_t count, uint8_t *buf) {
     DAP_SPI.user.sio = false;
 #endif
 
-    data_buf[0] = DAP_SPI.data_buf[0];
-    data_buf[1] = DAP_SPI.data_buf[1];
-
-    for (i = 0; i < div_round_up(count, 8); i++)
-    {
-        buf[i] = pData[i];
+    data[0] = DAP_SPI.data_buf[0];
+    if (count > 32U) data[1] = DAP_SPI.data_buf[1];
+    memcpy(buf, data, bytes);
+    if (tail != 0U) {
+        buf[bytes - 1] &= (uint8_t)((1U << tail) - 1U);
     }
-    // last byte use mask:
-    buf[i-1] = buf[i-1] & ((2 >> (count % 8)) - 1);
 }
 
 #if defined CONFIG_IDF_TARGET_ESP8266 || defined CONFIG_IDF_TARGET_ESP32

@@ -34,9 +34,13 @@
 #include <lwip/netdb.h>
 
 #if ((USE_MDNS == 1) || (USE_OTA == 1))
-    #define DAP_BUFFER_NUM 10
+    #define DAP_BUFFER_NUM DAP_PACKET_COUNT
 #else
     #define DAP_BUFFER_NUM 20
+#endif
+
+#if DAP_PACKET_COUNT > DAP_BUFFER_NUM
+#error The advertised DAP window must fit in each ring
 #endif
 
 #if (USE_WINUSB == 1)
@@ -58,9 +62,6 @@ typedef struct
 extern int kSock;
 extern TaskHandle_t kDAPTaskHandle;
 
-int kRestartDAPHandle = NO_SIGNAL;
-
-
 static DapPacket_t DAPDataProcessed;
 static int dap_respond = 0;
 
@@ -74,63 +75,95 @@ static RingbufHandle_t dap_dataOUT_handle = NULL;
 static SemaphoreHandle_t data_response_mux = NULL;
 
 
-void malloc_dap_ringbuf() {
-    if (data_response_mux && xSemaphoreTake(data_response_mux, portMAX_DELAY) == pdTRUE)
-    {
-        if (dap_dataIN_handle == NULL) {
-            dap_dataIN_handle = xRingbufferCreate(DAP_HANDLE_SIZE * DAP_BUFFER_NUM, RINGBUF_TYPE_BYTEBUF);
-        }
-        if (dap_dataOUT_handle == NULL) {
-            dap_dataOUT_handle = xRingbufferCreate(DAP_HANDLE_SIZE * DAP_BUFFER_NUM, RINGBUF_TYPE_BYTEBUF);
-        }
+// The single transport task owns the session. Only it sends work notifications.
+// Counts cannot reach this marker: each normal notification owns one ring slot.
+#define DAP_SESSION_END UINT32_MAX
+static SemaphoreHandle_t worker_idle;
+static bool ending_session;
+static void DAP_Thread(void *argument);
 
-        xSemaphoreGive(data_response_mux);
-    }
-}
-
-void free_dap_ringbuf() {
-    if (data_response_mux && xSemaphoreTake(data_response_mux, portMAX_DELAY) == pdTRUE) {
-        if (dap_dataIN_handle) {
-            vRingbufferDelete(dap_dataIN_handle);
-        }
-        if (dap_dataOUT_handle) {
-            vRingbufferDelete(dap_dataOUT_handle);
-        }
-
-        dap_dataIN_handle = dap_dataOUT_handle = NULL;
-        xSemaphoreGive(data_response_mux);
-    }
-
-}
-
-
-void handle_dap_data_request(usbip_stage2_header *header, uint32_t length)
+bool dap_start(int affinity)
 {
-    uint8_t *data_in = (uint8_t *)header;
-    data_in = &(data_in[sizeof(usbip_stage2_header)]);
-    // Point to the beginning of the URB packet
+    data_response_mux = xSemaphoreCreateMutex();
+    worker_idle = xSemaphoreCreateBinary();
+    dap_dataIN_handle = xRingbufferCreate(DAP_HANDLE_SIZE * DAP_BUFFER_NUM, RINGBUF_TYPE_BYTEBUF);
+    dap_dataOUT_handle = xRingbufferCreate(DAP_HANDLE_SIZE * DAP_BUFFER_NUM, RINGBUF_TYPE_BYTEBUF);
+    if (data_response_mux && worker_idle && dap_dataIN_handle && dap_dataOUT_handle &&
+        xTaskCreatePinnedToCore(DAP_Thread, "DAP_Task", 2048, NULL, 10,
+                                &kDAPTaskHandle, affinity) == pdPASS)
+        return true;
 
+    if (dap_dataIN_handle) vRingbufferDelete(dap_dataIN_handle);
+    if (dap_dataOUT_handle) vRingbufferDelete(dap_dataOUT_handle);
+    if (worker_idle) vSemaphoreDelete(worker_idle);
+    if (data_response_mux) vSemaphoreDelete(data_response_mux);
+    dap_dataIN_handle = dap_dataOUT_handle = NULL;
+    worker_idle = data_response_mux = NULL;
+    kDAPTaskHandle = NULL;
+    return false;
+}
+
+static void discard_packets(RingbufHandle_t ring)
+{
+    size_t size;
+    void *item;
+    while ((item = xRingbufferReceiveUpTo(ring, &size, 0, DAP_HANDLE_SIZE)) != NULL)
+        vRingbufferReturnItem(ring, item);
+}
+
+static bool finish_session(TickType_t wait)
+{
+    if (!ending_session)
+        return true;
+    if (xSemaphoreTake(worker_idle, wait) != pdTRUE)
+        return false;
+
+    // The worker finished its current command and cannot dequeue until notified.
+    discard_packets(dap_dataIN_handle);
+    discard_packets(dap_dataOUT_handle);
+    dap_respond = 0;
+    ending_session = false;
+    return true;
+}
+
+bool dap_session_ready(void)
+{
+    // A late acknowledgement is safe to consume on the next accept.
+    return finish_session(0);
+}
+
+void dap_end_session(void)
+{
+    ending_session = true;
+    xTaskNotify(kDAPTaskHandle, DAP_SESSION_END, eSetValueWithOverwrite);
+    // Make room for the last in-flight reply even if the host stopped reading.
+    discard_packets(dap_dataOUT_handle);
+    // Allow the 3 s SWJ wait to finish. Longer commands may acknowledge later.
+    if (!finish_session(pdMS_TO_TICKS(4000)))
+        os_printf("DAP still busy; declining connections until idle.\r\n");
+}
+
+bool handle_dap_data_request(usbip_stage2_header *header, uint32_t length, unsigned publish)
+{
+    if (length < sizeof(*header) + DAP_PACKET_SIZE)
+        return false;
+    uint8_t *data_in = (uint8_t *)header + sizeof(*header);
+    int32_t actual_length = 0;
 #if (USE_WINUSB == 1)
-    // The USB/IP receive loop reads the entire OUT payload before dispatch.
-    int32_t actual_length = (int32_t)ntohl(header->u.cmd_submit.data_length);
-    send_stage2_submit_data_fast(header, NULL, actual_length);
-
-    // always send constant size buf -> cuz we don't care about the IN packet size
-    // and to unify the style, we set aside the length of the section
-    xRingbufferSend(dap_dataIN_handle, data_in - sizeof(uint32_t), DAP_HANDLE_SIZE, portMAX_DELAY);
-    xTaskNotifyGive(kDAPTaskHandle);
-
-#else
-    send_stage2_submit_data_fast(header, NULL, 0);
-
-    xRingbufferSend(dap_dataIN_handle, data_in, DAP_HANDLE_SIZE, portMAX_DELAY);
-    xTaskNotifyGive(kDAPTaskHandle);
-
+    actual_length = (int32_t)ntohl(header->u.cmd_submit.data_length);
+    data_in -= sizeof(uint32_t); // reserve the unused request length field
 #endif
 
-    // dap_respond = DAP_ProcessCommand((uint8_t *)data_in, (uint8_t *)data_out);
-    // //handle_dap_data_response(header);
-    // send_stage2_submit(header, 0, 0);
+    // The single transport task reserved a credit before this call. Only
+    // publish the request after its completion. Never block the IN consumer.
+    if (!send_stage2_submit_data_fast(header, NULL, actual_length))
+        return false;
+    if (xRingbufferSend(dap_dataIN_handle, data_in, DAP_HANDLE_SIZE, 0) != pdTRUE)
+        return false;
+    // A trigger releases the complete FIFO prefix, including itself.
+    for (unsigned i = 0; i < publish; ++i)
+        xTaskNotifyGive(kDAPTaskHandle);
+    return true;
 }
 
 void handle_swo_trace_response(usbip_stage2_header *header)
@@ -162,49 +195,25 @@ void SWO_QueueTransfer(uint8_t *buf, uint32_t num)
     swo_data_num = num;
 }
 
-void DAP_Thread(void *argument)
+static void DAP_Thread(void *argument)
 {
-    dap_dataIN_handle = xRingbufferCreate(DAP_HANDLE_SIZE * DAP_BUFFER_NUM, RINGBUF_TYPE_BYTEBUF);
-    dap_dataOUT_handle = xRingbufferCreate(DAP_HANDLE_SIZE * DAP_BUFFER_NUM, RINGBUF_TYPE_BYTEBUF);
-    data_response_mux = xSemaphoreCreateMutex();
     size_t packetSize;
     int resLength;
     DapPacket_t *item;
 
-    if (dap_dataIN_handle == NULL || dap_dataIN_handle == NULL ||
-        data_response_mux == NULL)
-    {
-        os_printf("Can not create DAP ringbuf/mux!\r\n");
-        vTaskDelete(NULL);
-    }
     for (;;)
     {
 
         while (1)
         {
-            if (kRestartDAPHandle)
-            {
-                free_dap_ringbuf();
-
-                if (kRestartDAPHandle == RESET_HANDLE) {
-                    malloc_dap_ringbuf();
-                    if (dap_dataIN_handle == NULL || dap_dataIN_handle == NULL)
-                    {
-                        os_printf("Can not create DAP ringbuf/mux!\r\n");
-                        vTaskDelete(NULL);
-                    }
-                }
-
-                kRestartDAPHandle = NO_SIGNAL;
+            if (ulTaskNotifyTake(pdFALSE, portMAX_DELAY) == DAP_SESSION_END) {
+                // The first take decremented the marker. Drop its remainder
+                // before acknowledging, while the transport cannot submit work.
+                ulTaskNotifyTake(pdTRUE, 0);
+                DAP_EndSession();
+                xSemaphoreGive(worker_idle);
+                continue;
             }
-
-            ulTaskNotifyTake(pdFALSE, portMAX_DELAY); // wait event
-
-
-            if (dap_dataIN_handle == NULL || dap_dataOUT_handle == NULL) {
-                continue; // may be use elaphureLink, wait...
-            }
-
 
             packetSize = 0;
             item = (DapPacket_t *)xRingbufferReceiveUpTo(dap_dataIN_handle, &packetSize,
@@ -227,8 +236,12 @@ void DAP_Thread(void *argument)
                 item->buf[0] = ID_DAP_ExecuteCommands;
             }
 
-            resLength = DAP_ProcessCommand((uint8_t *)item->buf, (uint8_t *)DAPDataProcessed.buf); // use first 4 byte to save length
-            resLength &= 0xFFFF;                                                                   // res length in lower 16 bits
+#if USB_NATIVE_CDC
+            resLength = DAP_ExecuteCommand(item->buf, DAPDataProcessed.buf);
+#else
+            resLength = DAP_ProcessCommand(item->buf, DAPDataProcessed.buf);
+#endif
+            resLength &= 0xFFFF; // response length in lower 16 bits
 
             vRingbufferReturnItem(dap_dataIN_handle, (void *)item); // process done.
 
@@ -247,7 +260,7 @@ void DAP_Thread(void *argument)
     }
 }
 
-int fast_reply(uint8_t *buf, uint32_t length, int dap_req_num)
+int fast_reply(uint8_t *buf, uint32_t wait, int dap_req_num)
 {
     usbip_stage2_header *buf_header = (usbip_stage2_header *)buf;
 
@@ -255,12 +268,14 @@ int fast_reply(uint8_t *buf, uint32_t length, int dap_req_num)
         DapPacket_t *item;
         size_t packetSize = 0;
         item = (DapPacket_t *)xRingbufferReceiveUpTo(dap_dataOUT_handle, &packetSize,
-                                                     portMAX_DELAY, DAP_HANDLE_SIZE);
+                                                     wait, DAP_HANDLE_SIZE);
+        if (!item)
+            return wait == portMAX_DELAY ? 0 : -1;
         if (packetSize == DAP_HANDLE_SIZE) {
 #if (USE_WINUSB == 1)
-            send_stage2_submit_data_fast((usbip_stage2_header *)buf, item->buf, item->length);
+            bool ok = !buf || send_stage2_submit_data_fast(buf_header, item->buf, item->length);
 #else
-            send_stage2_submit_data_fast((usbip_stage2_header *)buf, item->buf, DAP_HANDLE_SIZE);
+            bool ok = !buf || send_stage2_submit_data_fast(buf_header, item->buf, DAP_HANDLE_SIZE);
 #endif
 
             if (xSemaphoreTake(data_response_mux, portMAX_DELAY) == pdTRUE) {
@@ -269,19 +284,13 @@ int fast_reply(uint8_t *buf, uint32_t length, int dap_req_num)
             }
 
             vRingbufferReturnItem(dap_dataOUT_handle, (void *)item);
-            return 1;
+            return ok;
         } else if (packetSize > 0) {
             os_printf("Wrong data out packet size:%d!\r\n", packetSize);
         }
         ////TODO: fast reply
     } else {
-        buf_header->base.command = PP_HTONL(USBIP_STAGE2_RSP_SUBMIT);
-        buf_header->base.direction = PP_HTONL(USBIP_DIR_OUT);
-        buf_header->u.ret_submit.status = 0;
-        buf_header->u.ret_submit.data_length = 0;
-        buf_header->u.ret_submit.error_count = 0;
-        usbip_network_send(kSock, buf, 48, 0);
-        return 1;
+        return send_stage2_submit_data_fast(buf_header, NULL, 0);
     }
 
     return 0;

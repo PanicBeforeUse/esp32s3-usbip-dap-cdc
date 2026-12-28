@@ -7,6 +7,9 @@
  */
 #define USE_WINUSB 1
 
+// Each outstanding command must fit in either ring, even if the host stalls.
+#define DAP_PACKET_COUNT 10U
+
 /**
  * @brief Enable this option, no need to physically connect MOSI and MISO
  *

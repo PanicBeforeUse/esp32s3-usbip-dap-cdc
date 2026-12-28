@@ -10,6 +10,7 @@
  */
 
 #include "main/kcp_server.h"
+#include "main/DAP_handle.h"
 #include "main/usbip_server.h"
 #include "main/wifi_configuration.h"
 
@@ -32,8 +33,6 @@
 #include "lwip/sys.h"
 #include <lwip/netdb.h>
 
-extern TaskHandle_t kDAPTaskHandle;
-extern int kRestartDAPHandle;
 extern int kSock;
 extern uint8_t kState;
 
@@ -178,10 +177,9 @@ void kcp_server_task()
 
             if (kState == EMULATING)
                 kState = ACCEPTING;
-            // Restart DAP Handle
-            kRestartDAPHandle = 1;
-            if (kDAPTaskHandle)
-                xTaskNotifyGive(kDAPTaskHandle);
+            dap_end_session();
+            if (!dap_session_ready())
+                break;
         }
     }
     vTaskDelete(NULL);

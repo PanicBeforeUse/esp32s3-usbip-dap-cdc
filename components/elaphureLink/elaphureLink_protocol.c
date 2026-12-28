@@ -7,12 +7,8 @@
 #include "lwip/sys.h"
 #include <lwip/netdb.h>
 
-extern int kRestartDAPHandle;
 extern int kSock;
 extern int usbip_network_send(int s, const void *dataptr, size_t size, int flags);
-
-extern void malloc_dap_ringbuf();
-extern void free_dap_ringbuf();
 
 extern uint32_t DAP_ExecuteCommand(const uint8_t *request, uint8_t *response);
 
@@ -26,8 +22,6 @@ uint8_t* el_process_buffer = NULL;
 void el_process_buffer_malloc() {
     if (el_process_buffer != NULL)
         return;
-
-    free_dap_ringbuf();
 
     el_process_buffer = malloc(1500);
 }
@@ -163,8 +157,9 @@ int el_dap_work(uint8_t* base, size_t len)
     if (ret)
         return ret;
 
-    kRestartDAPHandle = DELETE_HANDLE;
     el_process_buffer_malloc();
+    if (!el_process_buffer)
+        return -1;
     // data process
     while(1) {
         ret = recv(kSock, base, len, 0);

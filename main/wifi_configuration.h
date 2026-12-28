@@ -28,6 +28,8 @@ static struct {
 
 #define WIFI_LIST_SIZE (sizeof(wifi_list) / sizeof(wifi_list[0]))
 
+// A disconnect invalidates the only station and its queued connections.
+#define AIDB_SINGLE_STA_AP 1
 #define USE_MDNS       1
 // Use the address "dap.local" to access the device
 #define MDNS_HOSTNAME "dap"

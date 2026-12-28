@@ -12,6 +12,7 @@
 
 #include "sdkconfig.h"
 #include "main/os_printf.h"
+#include "main/DAP_handle.h"
 #include "main/tcp_server.h"
 #include "main/tcp_netconn.h"
 #include "main/kcp_server.h"
@@ -41,7 +42,6 @@
 #include "mdns.h"
 
 extern void DAP_Setup(void);
-extern void DAP_Thread(void *argument);
 extern void SWO_Thread();
 
 TaskHandle_t kDAPTaskHandle = NULL;
@@ -78,6 +78,33 @@ void mdns_setup() {
         return;
     }
     ESP_LOGI(MDNS_TAG, "mDNS instance name set to: [%s]", MDNS_INSTANCE);
+}
+
+static void usbip_server_task(void *arg)
+{
+    // Allocate DAP resources only once the TCP task exists, before listening.
+    if (!dap_start(DAP_TASK_AFFINITY)) {
+        os_printf("DAP startup failed; USB/IP server disabled.\r\n");
+        vTaskDelete(NULL);
+        return;
+    }
+
+#if (USE_UART_BRIDGE == 1)
+#if defined CONFIG_IDF_TARGET_ESP8266
+    #define UART_BRIDGE_TASK_STACK_SIZE 1024
+#else
+    #define UART_BRIDGE_TASK_STACK_SIZE 2048
+#endif
+    // FIXME: Check the legacy bridge's stack margin.
+    xTaskCreate(uart_bridge_task, "uart_server", UART_BRIDGE_TASK_STACK_SIZE, NULL, 2, NULL);
+#endif
+
+#if (USE_TCP_NETCONN == 1)
+    (void)arg;
+    tcp_netconn_task();
+#else
+    tcp_server_task(arg);
+#endif
 }
 
 void app_main() {
@@ -127,26 +154,8 @@ void app_main() {
     corsacOTA_init(&handle, &config);
 #endif
 
-    // Specify the usbip server task
-#if (USE_TCP_NETCONN == 1)
-    xTaskCreatePinnedToCore(tcp_netconn_task, "tcp_server", 4096, NULL, 14, NULL, DAP_TASK_AFFINITY);
-#else // BSD style
-    xTaskCreatePinnedToCore(tcp_server_task, "tcp_server", 4096, NULL, 14, NULL,
-                            DAP_TASK_AFFINITY);
-#endif
-
-    // DAP handle task
-    xTaskCreatePinnedToCore(DAP_Thread, "DAP_Task", 2048, NULL, 10, &kDAPTaskHandle,
-                            DAP_TASK_AFFINITY);
-
-#if defined CONFIG_IDF_TARGET_ESP8266
-    #define UART_BRIDGE_TASK_STACK_SIZE 1024
-#else
-    #define UART_BRIDGE_TASK_STACK_SIZE 2048
-#endif
-
-    //// FIXME: potential stack overflow
-#if (USE_UART_BRIDGE == 1)
-    xTaskCreate(uart_bridge_task, "uart_server", UART_BRIDGE_TASK_STACK_SIZE, NULL, 2, NULL);
-#endif
+    if (xTaskCreatePinnedToCore(usbip_server_task, "tcp_server", 4096, NULL, 14,
+                                NULL, DAP_TASK_AFFINITY) != pdPASS) {
+        os_printf("TCP task creation failed; USB/IP server disabled.\r\n");
+    }
 }

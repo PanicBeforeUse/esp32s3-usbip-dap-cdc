@@ -3,6 +3,8 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  *
+ * Modified for the ESP32-S3 USB/IP preview: command sizing and session cleanup declarations.
+ *
  * Licensed under the Apache License, Version 2.0 (the License); you may
  * not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -325,10 +327,12 @@ extern uint32_t UART_Transfer  (const uint8_t *request, uint8_t *response);
 extern uint8_t  USB_COM_PORT_Activate (uint32_t cmd);
 
 extern uint32_t DAP_ProcessVendorCommand (const uint8_t *request, uint8_t *response);
+extern uint8_t  DAP_InfoLength           (uint8_t id);
 extern uint32_t DAP_ProcessCommand       (const uint8_t *request, uint8_t *response);
 extern uint32_t DAP_ExecuteCommand       (const uint8_t *request, uint8_t *response);
 
 extern void     DAP_Setup (void);
+extern void     DAP_EndSession (void);
 
 // Configurable delay for clock generation
 #ifndef DELAY_SLOW_CYCLES

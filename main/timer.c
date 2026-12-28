@@ -16,6 +16,8 @@
 
 #ifdef CONFIG_IDF_TARGET_ESP8266
     #include "hw_timer.h"
+#else
+    #include "esp_timer.h"
 #endif
 
 #include "freertos/FreeRTOS.h"
@@ -47,16 +49,13 @@ void timer_init()
 #endif
 }
 
-// Timing up to 2147483647(0x7FFFFFFF) / 5000000(5MHz) = 429s
-// 0.2 micro-second resolution
-uint32_t get_timer_count()
+uint32_t get_timer_count(void)
 {
-
-
 #ifdef CONFIG_IDF_TARGET_ESP8266
     return (uint32_t)frc2->count.data;
 #elif defined CONFIG_IDF_TARGET_ESP32 || defined CONFIG_IDF_TARGET_ESP32C3 || defined CONFIG_IDF_TARGET_ESP32S3
-    return 0;
+    // CMSIS-DAP uses a wrapping 32-bit counter. ESP Timer counts microseconds.
+    return (uint32_t)esp_timer_get_time();
 #else
     #error unknown hardware
 #endif

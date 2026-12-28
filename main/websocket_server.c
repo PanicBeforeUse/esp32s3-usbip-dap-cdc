@@ -67,7 +67,6 @@ static const char *CO_TAG = "corsacOTA";
 #warning corsacOTA test mode is in use
 #endif
 
-extern void free_dap_ringbuf();
 extern uint32_t DAP_ExecuteCommand(const uint8_t *request, uint8_t *response);
 
 static void co_websocket_process_dap(uint8_t *data, size_t len);
@@ -893,7 +892,6 @@ static void websocket_buffer_malloc() {
     if (ws_process_buffer != NULL)
         return;
 
-    free_dap_ringbuf();
     ws_process_buffer = malloc(1200);
 }
 
@@ -946,6 +944,8 @@ int websocket_worker(int fd, uint8_t *base, uint32_t length) {
     } while (scb.status == CO_SOCKET_HANDSHAKE);
 
     websocket_buffer_malloc();
+    if (!ws_process_buffer)
+        return ESP_ERR_NO_MEM;
 
     // websocket data process
     do {

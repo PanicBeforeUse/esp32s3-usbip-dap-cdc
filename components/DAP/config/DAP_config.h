@@ -3,6 +3,8 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  *
+ * Modified for the ESP32-S3 USB/IP preview: SWJ pin handling and shared packet limits.
+ *
  * Licensed under the Apache License, Version 2.0 (the License); you may
  * not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -143,7 +145,7 @@ This information includes:
 /// This configuration settings is used to optimize the communication performance with the
 /// debugger and depends on the USB peripheral. For devices with limited RAM or USB buffer the
 /// setting can be reduced (valid range is 1 .. 255).
-#define DAP_PACKET_COUNT 255 ///< Specifies number of packets buffered.
+// DAP_PACKET_COUNT is shared with the USB/IP admission limit in dap_configuration.h.
 
 /// Indicates that the SWO function(UART SWO & Streaming Trace) is available
 #define SWO_FUNCTION_ENABLE 0 ///< SWO function:  1 = available, 0 = not available.
@@ -174,8 +176,11 @@ This information includes:
 #define SWO_STREAM SWO_FUNCTION_ENABLE ///< SWO Streaming Trace: 1 = available, 0 = not available.
 
 /// Clock frequency of the Test Domain Timer. Timer value is returned with \ref TIMESTAMP_GET.
-#define TIMESTAMP_CLOCK 5000000U ///< Timestamp clock in Hz (0 = timestamps not supported).
-// <<<<<<<<<<<<<<<<<<<<<5MHz
+#ifdef CONFIG_IDF_TARGET_ESP8266
+#define TIMESTAMP_CLOCK 5000000U  // FRC2, 80 MHz / 16
+#else
+#define TIMESTAMP_CLOCK 1000000U  // esp_timer_get_time()
+#endif
 
 /// Indicate that UART Communication Port is available.
 /// This information is returned by the command \ref DAP_Info as part of <b>Capabilities</b>.
@@ -640,8 +645,7 @@ __STATIC_INLINE void PORT_OFF(void)
  */
 __STATIC_FORCEINLINE uint32_t PIN_SWCLK_TCK_IN(void)
 {
-  ////TODO: can we set to 0?
-  return 0;
+  return GPIO_GET_LEVEL(PIN_SWCLK);
 }
 
 /**
@@ -1016,6 +1020,14 @@ __STATIC_INLINE void DAP_SETUP(void)
   GPIO_FUNCTION_SET(PIN_TDI);
   GPIO_FUNCTION_SET(PIN_nTRST);
   GPIO_FUNCTION_SET(PIN_nRESET);
+
+#if defined CONFIG_IDF_TARGET_ESP32S3
+  // SWJ_Pins samples the pads even when driven. SWDIO has a dedicated input.
+  gpio_ll_input_enable(&GPIO, PIN_SWCLK);
+  gpio_ll_input_enable(&GPIO, PIN_TDI);
+  gpio_ll_input_enable(&GPIO, PIN_TDO);
+  gpio_ll_input_enable(&GPIO, PIN_nRESET);
+#endif
 
   /**
    * The drive strength has a significant impact on signal integrity.

@@ -44,7 +44,12 @@ static void send_descriptor(usbip_stage2_header *header, const uint8_t *data, ui
     send_stage2_submit_data(header, 0, data, length);
 }
 
-////TODO: may be ok
+static void stall_control(usbip_stage2_header *header)
+{
+    // Return a completion for every unsupported operation (Linux -EPIPE).
+    send_stage2_submit(header, -32, 0);
+}
+
 void handleUSBControlRequest(usbip_stage2_header *header)
 {
     // Table 9-3. Standard Device Requests
@@ -66,17 +71,12 @@ void handleUSBControlRequest(usbip_stage2_header *header)
             os_printf("* SET ADDRESS\r\n");
             send_stage2_submit_data(header, 0, 0, 0);
             break;
-        case USB_REQ_SET_DESCRIPTOR:
-            os_printf("* SET DESCRIPTOR\r\n");
-            send_stage2_submit_data(header, 0, 0, 0);
-            break;
         case USB_REQ_SET_CONFIGURATION:
             os_printf("* SET CONFIGURATION\r\n");
             send_stage2_submit_data(header, 0, 0, 0);
             break;
         default:
-            os_printf("USB unknown request, bmRequestType:%d,bRequest:%d\r\n",
-                      header->u.cmd_submit.request.bmRequestType, header->u.cmd_submit.request.bRequest);
+            stall_control(header);
             break;
         }
         break;
@@ -97,8 +97,7 @@ void handleUSBControlRequest(usbip_stage2_header *header)
             break;
 
         default:
-            os_printf("USB unknown request, bmRequestType:%d,bRequest:%d\r\n",
-                      header->u.cmd_submit.request.bmRequestType, header->u.cmd_submit.request.bRequest);
+            stall_control(header);
             break;
         }
         break;
@@ -115,8 +114,7 @@ void handleUSBControlRequest(usbip_stage2_header *header)
             break;
 
         default:
-            os_printf("USB unknown request, bmRequestType:%d,bRequest:%d\r\n",
-                      header->u.cmd_submit.request.bmRequestType, header->u.cmd_submit.request.bRequest);
+            stall_control(header);
             break;
         }
         break;
@@ -133,15 +131,14 @@ void handleUSBControlRequest(usbip_stage2_header *header)
             send_stage2_submit_data(header, 0, 0, 0);
             break;
         case USB_REQ_GET_DESCRIPTOR:
-            handleGetDescriptor(header); ////TODO: device_qualifier
+            handleGetDescriptor(header);
             break;
         case USB_REQ_GET_STATUS:
             os_printf("* GET STATUS\r\n");
             send_stage2_submit_data(header, 0, 0, 0);
             break;
         default:
-            os_printf("USB unknown request, bmRequestType:%d,bRequest:%d\r\n",
-                      header->u.cmd_submit.request.bmRequestType, header->u.cmd_submit.request.bRequest);
+            stall_control(header);
             break;
         }
         break;
@@ -154,18 +151,13 @@ void handleUSBControlRequest(usbip_stage2_header *header)
             os_printf("* GET INTERFACE\r\n");
             send_stage2_submit_data(header, 0, 0, 0);
             break;
-        case USB_REQ_SET_SYNCH_FRAME:
-            os_printf("* SET SYNCH FRAME\r\n");
-            send_stage2_submit_data(header, 0, 0, 0);
-            break;
         case USB_REQ_GET_STATUS:
             os_printf("* GET STATUS\r\n");
             send_stage2_submit_data(header, 0, 0, 0);
             break;
 
         default:
-            os_printf("USB unknown request, bmRequestType:%d,bRequest:%d\r\n",
-                      header->u.cmd_submit.request.bmRequestType, header->u.cmd_submit.request.bRequest);
+            stall_control(header);
             break;
         }
         break;
@@ -179,8 +171,7 @@ void handleUSBControlRequest(usbip_stage2_header *header)
             break;
 
         default:
-            os_printf("USB unknown request, bmRequestType:%d,bRequest:%d\r\n",
-                      header->u.cmd_submit.request.bmRequestType, header->u.cmd_submit.request.bRequest);
+            stall_control(header);
             break;
         }
         break;
@@ -196,17 +187,11 @@ void handleUSBControlRequest(usbip_stage2_header *header)
             if (header->u.cmd_submit.request.bRequest == kValueOfbMS_VendorCode)
                 send_descriptor(header, msOs20DescriptorSetHeader, sizeof(msOs20DescriptorSetHeader));
             else
-                send_stage2_submit(header, -32, 0);
-            break;
-        case MS_OS_20_SET_ALT_ENUMERATION:
-            // set alternate enumeration command
-            // bAltEnumCode set to 0
-            os_printf("Set alternate enumeration.This should not happen.\r\n");
+                stall_control(header);
             break;
 
         default:
-            os_printf("USB unknown request, bmRequestType:%d,bRequest:%d,wIndex:%d\r\n",
-                      header->u.cmd_submit.request.bmRequestType, header->u.cmd_submit.request.bRequest, wIndex);
+            stall_control(header);
             break;
         }
         break;
@@ -220,14 +205,12 @@ void handleUSBControlRequest(usbip_stage2_header *header)
             break;
 
         default:
-            os_printf("USB unknown request, bmRequestType:%d,bRequest:%d\r\n",
-                      header->u.cmd_submit.request.bmRequestType, header->u.cmd_submit.request.bRequest);
+            stall_control(header);
             break;
         }
         break;
     default:
-        os_printf("USB unknown request, bmRequestType:%d,bRequest:%d\r\n",
-                  header->u.cmd_submit.request.bmRequestType, header->u.cmd_submit.request.bRequest);
+        stall_control(header);
         break;
     }
 }
@@ -286,46 +269,10 @@ static void handleGetDescriptor(usbip_stage2_header *header)
         }
         else
         {
-            os_printf("low bit : %d\r\n", (int)header->u.cmd_submit.request.wValue.u8lo);
-            os_printf("high bit : %d\r\n", (int)header->u.cmd_submit.request.wValue.u8hi);
-            os_printf("***Unsupported String descriptor***\r\n");
-            send_stage2_submit(header, 0, 0);
+            stall_control(header);
         }
         break;
 
-    case USB_DT_INTERFACE:
-        os_printf("* GET 0x04 INTERFACE DESCRIPTOR (UNIMPLEMENTED)\r\n");
-        ////TODO:UNIMPLEMENTED
-        send_stage2_submit(header, 0, 0);
-        break;
-
-    case USB_DT_ENDPOINT:
-        os_printf("* GET 0x05 ENDPOINT DESCRIPTOR (UNIMPLEMENTED)\r\n");
-        ////TODO:UNIMPLEMENTED
-        send_stage2_submit(header, 0, 0);
-        break;
-
-    case USB_DT_DEVICE_QUALIFIER:
-        os_printf("* GET 0x06 DEVICE QUALIFIER DESCRIPTOR\r\n");
-
-        usb_device_qualifier_descriptor desc;
-
-        memset(&desc, 0, sizeof(usb_device_qualifier_descriptor));
-
-        send_stage2_submit_data(header, 0, &desc, sizeof(usb_device_qualifier_descriptor));
-        break;
-
-    case USB_DT_OTHER_SPEED_CONFIGURATION:
-        os_printf("GET 0x07 [UNIMPLEMENTED] USB_DT_OTHER_SPEED_CONFIGURATION\r\n");
-        ////TODO:UNIMPLEMENTED
-        send_stage2_submit(header, 0, 0);
-        break;
-
-    case USB_DT_INTERFACE_POWER:
-        os_printf("GET 0x08 [UNIMPLEMENTED] USB_DT_INTERFACE_POWER\r\n");
-        ////TODO:UNIMPLEMENTED
-        send_stage2_submit(header, 0, 0);
-        break;
 #if (USE_WINUSB == 1)
     case USB_DT_BOS:
         os_printf("* GET 0x0F BOS DESCRIPTOR\r\n");
@@ -334,14 +281,13 @@ static void handleGetDescriptor(usbip_stage2_header *header)
 #else
     case USB_DT_HID_REPORT:
         os_printf("* GET 0x22 HID REPORT DESCRIPTOR\r\n");
-        send_stage2_submit_data(header, 0, (void *)kHidReportDescriptor, sizeof(kHidReportDescriptor));
+        send_descriptor(header, kHidReportDescriptor, sizeof(kHidReportDescriptor));
         break;
 #endif
     default:
-        //// TODO: ms os 1.0 descriptor
-        os_printf("USB unknown Get Descriptor requested:%d\r\n", header->u.cmd_submit.request.wValue.u8lo);
-        os_printf("low bit :%d\r\n",header->u.cmd_submit.request.wValue.u8lo);
-        os_printf("high bit :%d\r\n",header->u.cmd_submit.request.wValue.u8hi);
+        // This implementation has no other-speed configuration or qualifier.
+        // Never return the old all-zero placeholder or leave the request pending.
+        stall_control(header);
         break;
     }
 }

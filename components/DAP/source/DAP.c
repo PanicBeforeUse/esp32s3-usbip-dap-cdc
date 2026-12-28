@@ -3,6 +3,8 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  *
+ * Modified for the ESP32-S3 USB/IP preview: command execution, transfer reporting and session reset.
+ *
  * Licensed under the Apache License, Version 2.0 (the License); you may
  * not use this file except in compliance with the License.
  * You may obtain a copy of the License at
@@ -167,6 +169,13 @@ static uint8_t DAP_Info(uint8_t id, uint8_t *info) {
 }
 
 
+// Preflight must follow the same build options and strings as the actual
+// reply. The read-only Info getters have an 8-bit payload length.
+uint8_t DAP_InfoLength(uint8_t id) {
+  uint8_t info[256];
+  return DAP_Info(id, info);
+}
+
 // Delay for specified time
 //    delay:  delay time in ms
 void Delayms(uint32_t delay) {
@@ -187,7 +196,10 @@ static uint32_t DAP_Delay(const uint8_t *request, uint8_t *response) {
            (uint32_t)(*(request+1) << 8);
   delay *= ((CPU_CLOCK/1000000U) + (DELAY_SLOW_CYCLES-1U)) / DELAY_SLOW_CYCLES;
 
-  PIN_DELAY_SLOW(delay);
+  // PIN_DELAY_SLOW decrements before testing. Zero would wrap to UINT32_MAX.
+  if (delay != 0U) {
+    PIN_DELAY_SLOW(delay);
+  }
 
   *response = DAP_OK;
   return ((2U << 16) | 1U);
@@ -313,10 +325,10 @@ static uint32_t DAP_SWJ_Pins(const uint8_t *request, uint8_t *response) {
 
   value  = (uint32_t) *(request+0);
   select = (uint32_t) *(request+1);
-  wait   = (uint32_t)(*(request+2) <<  0) |
-           (uint32_t)(*(request+3) <<  8) |
-           (uint32_t)(*(request+4) << 16) |
-           (uint32_t)(*(request+5) << 24);
+  wait   = (uint32_t)request[2]        |
+          ((uint32_t)request[3] <<  8) |
+          ((uint32_t)request[4] << 16) |
+          ((uint32_t)request[5] << 24);
 
   if ((select & (1U << DAP_SWJ_SWCLK_TCK)) != 0U) {
     if ((value & (1U << DAP_SWJ_SWCLK_TCK)) != 0U) {
@@ -358,27 +370,27 @@ static uint32_t DAP_SWJ_Pins(const uint8_t *request, uint8_t *response) {
     timestamp = TIMESTAMP_GET();
     do {
       if ((select & (1U << DAP_SWJ_SWCLK_TCK)) != 0U) {
-        if ((value >> DAP_SWJ_SWCLK_TCK) ^ PIN_SWCLK_TCK_IN()) {
+        if (((value >> DAP_SWJ_SWCLK_TCK) & 1U) != PIN_SWCLK_TCK_IN()) {
           continue;
         }
       }
       if ((select & (1U << DAP_SWJ_SWDIO_TMS)) != 0U) {
-        if ((value >> DAP_SWJ_SWDIO_TMS) ^ PIN_SWDIO_TMS_IN()) {
+        if (((value >> DAP_SWJ_SWDIO_TMS) & 1U) != PIN_SWDIO_TMS_IN()) {
           continue;
         }
       }
       if ((select & (1U << DAP_SWJ_TDI)) != 0U) {
-        if ((value >> DAP_SWJ_TDI) ^ PIN_TDI_IN()) {
+        if (((value >> DAP_SWJ_TDI) & 1U) != PIN_TDI_IN()) {
           continue;
         }
       }
       if ((select & (1U << DAP_SWJ_nTRST)) != 0U) {
-        if ((value >> DAP_SWJ_nTRST) ^ PIN_nTRST_IN()) {
+        if (((value >> DAP_SWJ_nTRST) & 1U) != PIN_nTRST_IN()) {
           continue;
         }
       }
       if ((select & (1U << DAP_SWJ_nRESET)) != 0U) {
-        if ((value >> DAP_SWJ_nRESET) ^ PIN_nRESET_IN()) {
+        if (((value >> DAP_SWJ_nRESET) & 1U) != PIN_nRESET_IN()) {
           continue;
         }
       }
@@ -725,6 +737,23 @@ static uint32_t DAP_TransferConfigure(const uint8_t *request, uint8_t *response)
 }
 
 
+// A failed transfer may stop before or after its data word, for example
+// while collecting a posted read. Walk the original descriptors only on
+// early exit so the next command starts at the actual request boundary.
+static const uint8_t *DAP_TransferEnd(const uint8_t *request) {
+  uint32_t count = request[1];
+
+  request += 2;         // DAP index and transfer count
+  while (count--) {
+    uint32_t value = *request++;
+    if (((value & DAP_TRANSFER_RnW) == 0U) || ((value & DAP_TRANSFER_MATCH_VALUE) != 0U)) {
+      request += 4;
+    }
+  }
+  return request;
+}
+
+
 // Process SWD Transfer command and prepare response
 //   request:  pointer to request data
 //   response: pointer to response data
@@ -833,7 +862,7 @@ static uint32_t DAP_SWD_Transfer(const uint8_t *request, uint8_t *response) {
             break;
           }
         } while (((data & DAP_Data.transfer.match_mask) != match_value) && match_retry-- && !DAP_TransferAbort);
-        if ((data & DAP_Data.transfer.match_mask) != match_value) {
+        if ((response_value == DAP_TRANSFER_OK) && ((data & DAP_Data.transfer.match_mask) != match_value)) {
           response_value |= DAP_TRANSFER_MISMATCH;
         }
         if (response_value != DAP_TRANSFER_OK) {
@@ -946,19 +975,8 @@ static uint32_t DAP_SWD_Transfer(const uint8_t *request, uint8_t *response) {
     }
   }
 
-  for (; request_count != 0U; request_count--) {
-    // Process canceled requests
-    request_value = *request++;
-    if ((request_value & DAP_TRANSFER_RnW) != 0U) {
-      // Read register
-      if ((request_value & DAP_TRANSFER_MATCH_VALUE) != 0U) {
-        // Read with value match
-        request += 4;
-      }
-    } else {
-      // Write register
-      request += 4;
-    }
+  if (request_count != 0U) {
+    request = DAP_TransferEnd(request_head);
   }
 
   if (response_value == DAP_TRANSFER_OK) {
@@ -1034,6 +1052,7 @@ static uint32_t DAP_JTAG_Transfer(const uint8_t *request, uint8_t *response) {
   // Device index (JTAP TAP)
   DAP_Data.jtag_dev.index = *request++;
   if (DAP_Data.jtag_dev.index >= DAP_Data.jtag_dev.count) {
+    request = DAP_TransferEnd(request_head);
     goto end;
   }
 
@@ -1116,7 +1135,7 @@ static uint32_t DAP_JTAG_Transfer(const uint8_t *request, uint8_t *response) {
             break;
           }
         } while (((data & DAP_Data.transfer.match_mask) != match_value) && match_retry-- && !DAP_TransferAbort);
-        if ((data & DAP_Data.transfer.match_mask) != match_value) {
+        if ((response_value == DAP_TRANSFER_OK) && ((data & DAP_Data.transfer.match_mask) != match_value)) {
           response_value |= DAP_TRANSFER_MISMATCH;
         }
         if (response_value != DAP_TRANSFER_OK) {
@@ -1216,19 +1235,8 @@ static uint32_t DAP_JTAG_Transfer(const uint8_t *request, uint8_t *response) {
     }
   }
 
-  for (; request_count != 0U; request_count--) {
-    // Process canceled requests
-    request_value = *request++;
-    if ((request_value & DAP_TRANSFER_RnW) != 0U) {
-      // Read register
-      if ((request_value & DAP_TRANSFER_MATCH_VALUE) != 0U) {
-        // Read with value match
-        request += 4;
-      }
-    } else {
-      // Write register
-      request += 4;
-    }
+  if (request_count != 0U) {
+    request = DAP_TransferEnd(request_head);
   }
 
   if (response_value == DAP_TRANSFER_OK) {
@@ -1275,31 +1283,9 @@ end:
 //   return:   number of bytes in response (lower 16 bits)
 //             number of bytes in request (upper 16 bits)
 static uint32_t DAP_Dummy_Transfer(const uint8_t *request, uint8_t *response) {
-  const
-  uint8_t  *request_head;
-  uint32_t  request_count;
-  uint32_t  request_value;
+  const uint8_t *request_head = request;
 
-  request_head  =  request;
-
-  request++;            // Ignore DAP index
-
-  request_count = *request++;
-
-  for (; request_count != 0U; request_count--) {
-    // Process dummy requests
-    request_value = *request++;
-    if ((request_value & DAP_TRANSFER_RnW) != 0U) {
-      // Read register
-      if ((request_value & DAP_TRANSFER_MATCH_VALUE) != 0U) {
-        // Read with value match
-        request += 4;
-      }
-    } else {
-      // Write register
-      request += 4;
-    }
-  }
+  request = DAP_TransferEnd(request_head);
 
   *(response+0) = 0U;   // Response count
   *(response+1) = 0U;   // Response value
@@ -1381,6 +1367,13 @@ static uint32_t DAP_SWD_TransferBlock(const uint8_t *request, uint8_t *response)
     }
     while (request_count--) {
       // Read DP/AP register
+      if (DAP_TransferAbort) {
+        if ((request_value & DAP_TRANSFER_APnDP) == 0U) {
+          break;
+        }
+        // Drain the posted AP read without starting another one.
+        request_count = 0U;
+      }
       if ((request_count == 0U) && ((request_value & DAP_TRANSFER_APnDP) != 0U)) {
         // Last AP read
         request_value = DP_RDBUFF | DAP_TRANSFER_RnW;
@@ -1417,6 +1410,9 @@ static uint32_t DAP_SWD_TransferBlock(const uint8_t *request, uint8_t *response)
         goto end;
       }
       response_count++;
+      if (DAP_TransferAbort) {
+        break;
+      }
     }
     // Check last write
     retry = DAP_Data.transfer.retry_count;
@@ -1488,8 +1484,9 @@ static uint32_t DAP_JTAG_TransferBlock(const uint8_t *request, uint8_t *response
     // Read register block
     while (request_count--) {
       // Read DP/AP register
-      if (request_count == 0U) {
-        // Last read
+      if ((request_count == 0U) || DAP_TransferAbort) {
+        // Both DP and AP reads are posted on JTAG. Drain the last one.
+        request_count = 0U;
         if (ir != JTAG_DPACC) {
           JTAG_IR(JTAG_DPACC);
         }
@@ -1527,6 +1524,9 @@ static uint32_t DAP_JTAG_TransferBlock(const uint8_t *request, uint8_t *response
         goto end;
       }
       response_count++;
+      if (DAP_TransferAbort) {
+        break;
+      }
     }
     // Check last write
     if (ir != JTAG_DPACC) {
@@ -1828,25 +1828,29 @@ uint32_t DAP_ExecuteCommand(const uint8_t *request, uint8_t *response) {
 
 
 // Setup DAP
-void DAP_Setup(void) {
-
-  // Default settings
-  DAP_Data.debug_port  = 0U;
-  DAP_Data.fast_clock  = 0U;
+static void DAP_ResetState(void) {
+  DAP_Data = (DAP_Data_t){0};
+  DAP_TransferAbort = 0U;
+  SWD_TransferSpeed = kTransfer_GPIO_normal;
   DAP_Data.clock_delay = CLOCK_DELAY(DAP_DEFAULT_SWJ_CLOCK);
-  DAP_Data.transfer.idle_cycles = 0U;
   DAP_Data.transfer.retry_count = 100U;
-  DAP_Data.transfer.match_retry = 0U;
-  DAP_Data.transfer.match_mask  = 0x00000000U;
 #if (DAP_SWD != 0)
   DAP_Data.swd_conf.turnaround  = 1U;
-  DAP_Data.swd_conf.data_phase  = 0U;
 #endif
-#if (DAP_JTAG != 0)
-  DAP_Data.jtag_dev.count = 0U;
-#endif
+}
 
+void DAP_Setup(void) {
+  DAP_ResetState();
   DAP_SETUP();  // Device specific setup
+}
+
+// A transport can disappear without DAP_Disconnect, even with reset asserted.
+// Called only by the idle DAP worker, before the next client is admitted.
+void DAP_EndSession(void) {
+  PIN_nRESET_OUT(1U);
+  if (SWD_TransferSpeed == kTransfer_SPI)
+    DAP_SPI_Deinit();
+  DAP_ResetState();
 }
 
 

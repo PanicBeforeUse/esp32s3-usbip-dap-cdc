@@ -7,11 +7,13 @@
  * @copyright Copyright (c) 2020
  *
  */
+#include <errno.h>
 #include <string.h>
 #include <stdint.h>
 #include <sys/param.h>
 
 #include "main/wifi_configuration.h"
+#include "main/tcp_server.h"
 #include "main/usbip_server.h"
 #include "main/websocket_server.h"
 #include "main/DAP_handle.h"
@@ -36,10 +38,58 @@
 #include "lwip/sys.h"
 #include <lwip/netdb.h>
 
-extern TaskHandle_t kDAPTaskHandle;
-extern int kRestartDAPHandle;
-
 int kSock = -1;
+
+#ifdef AIDB_SINGLE_STA_AP
+// The listener and all clients in its backlog share one association.
+// Refreshing this value after accept could revive a queued, disconnected peer.
+static unsigned peer_generation;
+
+bool tcp_peer_lost(void)
+{
+    return peer_generation != wifi_disconnect_count();
+}
+
+// Poll only for a change of association. No application traffic is required
+// to keep a healthy session alive, including while the target is halted.
+static bool wait_for_peer(int fd, bool writing)
+{
+    while (!tcp_peer_lost()) {
+        fd_set ready;
+        FD_ZERO(&ready);
+        FD_SET(fd, &ready);
+        struct timeval timeout = {.tv_usec = 250000};
+        int n = select(fd + 1, writing ? NULL : &ready, writing ? &ready : NULL, NULL, &timeout);
+        if (n)
+            return n > 0;
+    }
+    return false;
+}
+
+int tcp_peer_recv(int fd, void *data, size_t length, int flags)
+{
+    while (!tcp_peer_lost()) {
+        int n = recv(fd, data, length, flags | MSG_DONTWAIT);
+        if (n >= 0 || errno != EWOULDBLOCK)
+            return tcp_peer_lost() ? -1 : n;
+        if (!wait_for_peer(fd, false))
+            break;
+    }
+    return -1;
+}
+
+int tcp_peer_send(int fd, const void *data, size_t length, int flags)
+{
+    while (!tcp_peer_lost()) {
+        int n = send(fd, data, length, flags | MSG_DONTWAIT);
+        if (n >= 0 || errno != EWOULDBLOCK)
+            return tcp_peer_lost() ? -1 : n;
+        if (!wait_for_peer(fd, true))
+            break;
+    }
+    return -1;
+}
+#endif
 
 void tcp_server_task(void *pvParameters)
 {
@@ -84,26 +134,37 @@ void tcp_server_task(void *pvParameters)
         if (listen_sock < 0)
         {
             os_printf("Unable to create socket: errno %d\r\n", errno);
-            break;
+            goto restart_listener;
         }
         os_printf("Socket created\r\n");
 
         setsockopt(listen_sock, SOL_SOCKET, SO_KEEPALIVE, (void *)&on, sizeof(on));
         setsockopt(listen_sock, IPPROTO_TCP, TCP_NODELAY, (void *)&on, sizeof(on));
+#ifdef AIDB_SINGLE_STA_AP
+        // lwIP inherits REUSEADDR on accepted sockets, so set it before the
+        // first bind. An unacknowledged FIN must not block a fresh listener.
+        struct timeval timeout = {.tv_usec = 100000};
+        if (setsockopt(listen_sock, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) ||
+            setsockopt(listen_sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)))
+            goto restart_listener;
+#endif
 
         int err = bind(listen_sock, (struct sockaddr *)&destAddr, sizeof(destAddr));
         if (err != 0)
         {
             os_printf("Socket unable to bind: errno %d\r\n", errno);
-            break;
+            goto restart_listener;
         }
         os_printf("Socket binded\r\n");
 
+#ifdef AIDB_SINGLE_STA_AP
+        peer_generation = wifi_disconnect_count();
+#endif
         err = listen(listen_sock, 1);
         if (err != 0)
         {
             os_printf("Error occured during listen: errno %d\r\n", errno);
-            break;
+            goto restart_listener;
         }
         os_printf("Socket listening\r\n");
 
@@ -112,24 +173,50 @@ void tcp_server_task(void *pvParameters)
 #else
         struct sockaddr_in sourceAddr;
 #endif
-        uint32_t addrLen = sizeof(sourceAddr);
-        while (1)
+        while (!tcp_peer_lost())
         {
+            uint32_t addrLen = sizeof(sourceAddr);
             kSock = accept(listen_sock, (struct sockaddr *)&sourceAddr, &addrLen);
             if (kSock < 0)
             {
+#ifdef AIDB_SINGLE_STA_AP
+                if (errno == EWOULDBLOCK)
+                    continue;  // only poll for an association change
+#endif
+                // A queued peer can disappear before lwIP reads its address.
+                // Keep the listener: rebinding can collide with an earlier FIN.
+                if (errno == ENOTCONN || errno == ECONNABORTED || errno == ECONNRESET)
+                    continue;
                 os_printf("Unable to accept connection: errno %d\r\n", errno);
+                goto restart_listener;
+            }
+            if (tcp_peer_lost()) {
+                close(kSock);
+                kSock = -1;
                 break;
+            }
+            if (!dap_session_ready()) {
+                close(kSock);
+                kSock = -1;
+                continue;
             }
             setsockopt(kSock, SOL_SOCKET, SO_KEEPALIVE, (void *)&on, sizeof(on));
             setsockopt(kSock, IPPROTO_TCP, TCP_NODELAY, (void *)&on, sizeof(on));
+#ifdef AIDB_SINGLE_STA_AP
+            // Also detect a lost TCP peer while the station remains associated.
+            int idle = 10, interval = 3, count = 3;
+            if (setsockopt(kSock, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle)) ||
+                setsockopt(kSock, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval)) ||
+                setsockopt(kSock, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count)))
+                goto cleanup;
+#endif
             os_printf("Socket accepted\r\n");
 
             // Read header
             sz = 4;
             data = &tcp_rx_buffer[0];
             do {
-                ret = recv(kSock, data, sz, 0);
+                ret = tcp_peer_recv(kSock, data, sz, 0);
                 if (ret <= 0)
                     goto cleanup;
                 sz -= ret;
@@ -160,21 +247,21 @@ cleanup:
             if (kSock != -1)
             {
                 os_printf("Shutting down socket and restarting...\r\n");
-                //shutdown(kSock, 0);
                 close(kSock);
+                kSock = -1;
 
-                // Restart DAP Handle
                 el_process_buffer_free();
-
-                kRestartDAPHandle = RESET_HANDLE;
-                if (kDAPTaskHandle)
-                    xTaskNotifyGive(kDAPTaskHandle);
-
-                //shutdown(listen_sock, 0);
-                //close(listen_sock);
-                //vTaskDelay(5);
+                dap_end_session();
             }
         }
+        // A normal handover must drain the previous accept queue immediately.
+        close(listen_sock);
+        continue;
+
+restart_listener:
+        // A failed accept also leaves the listening socket open.
+        if (listen_sock >= 0)
+            close(listen_sock);
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
-    vTaskDelete(NULL);
 }
