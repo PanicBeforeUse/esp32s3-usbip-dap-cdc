@@ -1,94 +1,244 @@
 # ESP32-S3 USB/IP — CMSIS-DAP v2 + CDC-ACM
 
-**Wireless programming and UART pass-through on a single ESP32-S3.** One USB/IP import gives Windows a debug probe and a standard COM port.
+**Flash an STM32 and use its serial port over Wi-Fi with one ESP32-S3.** Join the probe’s Wi-Fi network and import one composite USB device into Windows over USB/IP. You get a CMSIS-DAP v2 debugger and a standard COM port (CDC-ACM). The PC needs a USB/IP driver. No dedicated wireless receiver is required.
 
-The ESP32-S3 runs the USB/IP server. The PC needs [usbip-win2](https://github.com/vadimgrn/usbip-win2), with no probe-specific bridge service or radio dongle. Applications can open the COM port independently of the programmer.
+**Experimental.** We built this firmware from a fresh checkout and ran the offline checks successfully. Bench tests covered Windows 11 and an Ubuntu VM, including serial I/O alongside SWD reads. Keil µVision programmed the target and restored the original firmware. **One download failed, one debug session ended unexpectedly with the target halted, and a frame went missing when a Windows application paused reading.** See [Bench results](#bench-results) before relying on the probe.
 
-**Experimental firmware.** The original bench build was tested with an STM32F103C8T6. The new image still needs hardware verification. [USB IDs required before building](#build-the-esp32-s3-firmware) · [Test coverage and limitations](VALIDATION.md) · [中文说明](README.zh-CN.md)
-
-```text
-Keil or pyOCD  ── WinUSB ──┐                            ┌─ SWD  ── STM32
-                            ├─ USB/IP over Wi-Fi ── ESP32-S3
-Serial terminal ─ usbser ──┘                            └─ UART ── STM32
-```
+[Build](#build-the-esp32-s3-firmware) · [Wiring](#wiring) · [Connect](#use-the-probe-on-windows) · [First checks](#first-checks) · [Baud rates](#changing-the-baud-rate) · [DAP commands](#grouping-dap-commands) · [Troubleshooting](#troubleshooting) · [Validation](VALIDATION.md) · [中文](README.zh-CN.md)
 
 ## When this helps
 
-**A mobile robot or a hard-to-reach target.** Mount the probe next to the controller. Leave the short SWD, UART and ground wires in place. Power both boards on the robot and connect the PC over Wi-Fi. You can monitor serial output as the robot moves, then park it to update the firmware without reconnecting a USB cable.
+**How far should your robot car go? The USB cable shouldn’t get a vote.**
 
-This removes the wired debug connection to the PC when there are no other conductive paths through power, a console cable or instruments. The probe and target share ground. No isolation voltage or electrical protection rating is claimed. The reference tests used a stationary bench.
+You’re getting ready for an electronics competition. Your car keeps drifting wide on the first turn. You want to plot the left and right wheel speeds, but the cable runs out before the car reaches the corner.
 
-**A repeatable VS Code workflow.** With Arm Keil Studio and [CMSIS Developer Assistant](https://marketplace.visualstudio.com/items?itemName=Arm.cmsis-developer-assistant), an agent such as Codex can call VS Code tools through the Model Context Protocol (MCP). Build the target application, confirm the target and write range, program it over Wi-Fi, verify the readback, then run a serial request and check the reply. This reduces switching between a programmer, terminal and editor. MCP runs on the PC. The probe uses standard USB interfaces.
+Change two lines of code. Carry the car back to the desk, plug in the debugger, flash, unplug, put the car back on the starting line. And before you power up the motors, check the USB isolator again. One wiring mistake could feed current back into the PC.
 
-The probe access point supports one client on 2.4 GHz channel 1. Keep access limited to a trusted host. For a cloud-based agent, provide a separate Internet route if needed.
+**Let the probe ride along. Leave the PC on the desk.** Mount an ESP32-S3 board with 16 MiB of flash next to the controller. Connect SWD and UART with a few jumper wires, power the probe from the car and join its Wi-Fi network from the PC. A breadboard is optional.
+
+- **Plug in once.** Leave the probe wired to the controller. The same device handles debugging and serial traffic, so you can skip the separate wireless serial module.
+- **Plot on the move, flash at a standstill.** Have the controller send wheel speeds over UART. Try opening the new COM port in [VOFA+](https://vofa.plus/) and matching the plot to your data format. Stop the car and disable the motor drive before flashing.
+- **Hand off repetitive steps to Codex.** With VS Code, Arm Keil Studio and [CMSIS Developer Assistant](https://marketplace.visualstudio.com/items?itemName=Arm.cmsis-developer-assistant), Codex can help edit code and call tools through the Model Context Protocol (MCP). Confirm the target and write range before letting it flash and check the serial reply.
+
+```text
++------------ PC ------------+
+|      Codex (optional)      |
+|             | MCP          |
+|  VS Code + Arm Keil Studio |
+|             |              |
+|      USB/IP client         |
++-------------+--------------+
+              | Wi-Fi
++-------------+--------------+
+|          ESP32-S3          |
+|         /        \         |
+|       SWD        UART      |
+|         \        /         |
+|           STM32            |
+| Mobile device, local power |
++----------------------------+
+```
+
+> **Current can’t flow back over Wi-Fi. It can still find another cable.** With independent power on the car and no other cables, supplies or instruments linking the two sides, there’s no direct electrical path to the PC. The probe and controller still share ground. A wiring mistake can damage both. This project has no isolation or protection rating and cannot replace a rated USB isolator.
+
+[Testing](VALIDATION.md) used a stationary bench. VOFA+ compatibility, range in motion and resistance to interference remain untested. Check your competition’s rules on wireless links, internet access and AI tools.
 
 ## Reference setup
 
-Use an ESP32-S3 with 16 MiB flash. The table describes the tested STM32 setup with 3.3 V logic and a common ground. The power supply is separate from the signal table.
+| Task | Suggested tools |
+|---|---|
+| Build and install the probe firmware | Git, [ESP-IDF 6.1](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/get-started/index.html) and a USB cable for the ESP32-S3 |
+| Develop for STM32 | Windows 11, [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1) and either VS Code with the [Arm Keil Studio Pack](https://marketplace.visualstudio.com/items?itemName=Arm.keil-studio-pack) or Keil µVision with a serial terminal |
+| Optional AI assistance | Add [CMSIS Developer Assistant](https://marketplace.visualstudio.com/items?itemName=Arm.cmsis-developer-assistant) to VS Code for access to build, flash and serial tools via MCP |
 
-| ESP32-S3 | Target | Function |
-|---|---|---|
-| GPIO11 | SWDIO | Debug data |
-| GPIO12 | SWCLK | Debug clock |
-| GPIO17 TX | PA10 RX | PC to target |
-| GPIO18 RX | PA9 TX | Target to PC |
-| GND | GND | Signal reference |
+MCP tools run on the PC. If you already have a probe and only need serial access, install the USB/IP client, driver and a terminal. Download dependencies, drivers and device packs before joining the probe’s network. Cloud-based assistants need a separate route to the internet.
 
-GPIO13 is defined as reset and was left disconnected on this bench. The UART is fixed at 115200 baud, 8 data bits, no parity, 1 stop bit and no flow control.
+> **Suggested first prompt for an assistant**
+>
+> Start with a read-only review of the configuration and test coverage. Identify the firmware for each board, the ports you can see, missing dependencies and recovery options. Don’t display passwords or fill in missing USB IDs. Before writing anything, show me the target, image, erase range and backup verification results. Wait for my approval before erasing or writing.
 
 ## Build the ESP32-S3 firmware
 
-**Supply a USB vendor ID (VID) and product ID (PID) you are authorized to use.** Windows reads these identifiers even when the probe is imported over Wi-Fi. The source license does not assign the upstream example IDs to this project. [Keil excludes its default VID from final products](https://www.keil.com/pack/Doc/MW/USB/html/group__usbd.html). Both fields in the [template](usb_ids.example.cmake) are deliberately empty, with no fallback. You can still run the [offline test](VALIDATION.md#offline-check) without USB IDs.
+**Check your USB IDs first.** You need a vendor ID (VID) you’re authorized to use and a product ID (PID) assigned by that vendor. Windows uses them even over Wi-Fi. The source license grants no rights to upstream IDs, so the template leaves both blank. If you don’t have IDs yet, you can still clone the repository and run the [offline checks](VALIDATION.md#offline-check) without a board. See the [USB-IF policy](https://usb.org/usb-if-policy-regarding-vendor-id-numbers-vids) and [Keil’s notes on default IDs](https://www.keil.com/pack/Doc/MW/USB/html/group__usbd.html).
 
-Use a Git clone of `esp32s3-usbip-dap-cdc` with its submodule metadata and an activated ESP-IDF 6.1 PowerShell environment. The reference IDF commit is `fff9895c82d744c7237be8847347bdd1b07c6643`. The dependency lock selects Espressif mDNS 1.14.1. Git must fetch the pinned corsacOTA submodule on first setup.
+### 1. Clone the repository
+
+Open an ESP-IDF 6.1 PowerShell session in the parent directory for your project. The reference build used ESP-IDF `fff9895c82d744c7237be8847347bdd1b07c6643` and the locked Espressif mDNS 1.14.1 component. Copy the repository URL from **Code → HTTPS** on GitHub. Use Git to fetch the pinned `corsacOTA` submodule. The ZIP download omits its contents.
 
 ```powershell
-git submodule update --init -- components/corsacOTA
-if (!(Test-Path usb_ids.local.cmake)) {
+$repo = Read-Host 'Paste the HTTPS clone URL for this repository'
+git clone --recurse-submodules -- $repo esp32s3-usbip-dap-cdc
+if ($LASTEXITCODE -ne 0) { throw 'Clone failed. Check the repository URL and submodule.' }
+Set-Location esp32s3-usbip-dap-cdc
+git submodule status -- components/corsacOTA
+```
+
+The submodule revision should start with `3d54797`, with no leading `-` or `+`. If the submodule is missing from an existing clone, run `git submodule update --init -- components/corsacOTA` from the repository root.
+
+### 2. Configure your local copies
+
+```powershell
+if (-not (Test-Path usb_ids.local.cmake)) {
     Copy-Item usb_ids.example.cmake usb_ids.local.cmake
 }
-if (!(Test-Path main/wifi_local.h)) {
+if (-not (Test-Path main/wifi_local.h)) {
     Copy-Item main/wifi_local.example.h main/wifi_local.h
 }
 ```
 
-1. In `usb_ids.local.cmake` at the repository root, fill in the quoted values for `PROBE_USB_VID` and `PROBE_USB_PID`. Each takes `0x` followed by four hexadecimal digits, including leading zeros. Enter the numbers in their usual order. CMake stops on a missing file, blank or malformed value, or zero VID. Format checks cannot verify authorization. Use the PID assigned under your VID.
-2. In `main/wifi_local.h`, set a 1–32 byte access point name and define `PROBE_AP_PASSWORD` using a unique 8–63 byte ASCII password.
+| File | Setting | Value |
+|---|---|---|
+| `usb_ids.local.cmake` | `PROBE_USB_VID` | Required. A nonzero vendor ID written as `0x` followed by four hexadecimal digits |
+| `usb_ids.local.cmake` | `PROBE_USB_PID` | Required. The assigned product ID in the same format, including leading zeros |
+| `main/wifi_local.h` | `PROBE_AP_SSID` | Wi-Fi network name, 1–32 bytes. Defaults to `ESP32S3-DAP` |
+| `main/wifi_local.h` | `PROBE_AP_PASSWORD` | Remove the leading `//` and replace the example with a unique password of 8–63 ASCII characters |
 
-Git ignores both local files. Leave the templates unconfigured. Keep compiled images private because they contain the access point credentials. Build from the repository root.
+Leave the [USB template](usb_ids.example.cmake) and [Wi-Fi template](main/wifi_local.example.h) unchanged. Git ignores both local copies, but **the compiled firmware contains your Wi-Fi password**. Keep it private. The build checks ID syntax only. The manufacturer string and serial number are fixed, so use one probe at a time. See [USB device identity](THIRD_PARTY_NOTICES.md#usb-device-identity).
+
+### 3. Build and inspect the image
 
 ```powershell
 idf.py -B build-bench -D SDKCONFIG=sdkconfig.bench -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench.defaults' -D IDF_TARGET=esp32s3 build
+if ($LASTEXITCODE -ne 0) { throw 'Build failed. Stop before flashing.' }
 python -m esptool --chip esp32s3 image-info build-bench/wireless_esp_dap.bin
+Get-Content build-bench/flash_args
 ```
 
-The application image is for the **ESP32-S3 probe**. For a dedicated board with a matching flash layout and a verified backup, the ESP-IDF `flash` action in the same build directory writes the probe bootloader, partition table and application. Check the selected port, partition layout and recovery plan before writing. Use your target's own firmware when programming the STM32.
+Check that the image targets the ESP32-S3 with 16 MiB of flash and passes verification. Review the generated write list. A first installation should include the bootloader, partition table and application.
+
+### 4. Flash the ESP32-S3 over USB
+
+**This overwrites data on the probe.** Connect only the ESP32-S3. Check the wired port, flash capacity, partition layout and every write range. Back up anything you need and verify that you can restore it. If anything is uncertain, stop here. The [ESP-IDF flash command](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-guides/tools/idf-py.html) reuses the build directory above.
+
+```powershell
+$probePort = Read-Host 'Enter the wired ESP32-S3 port (COM followed by its number)'
+if ($probePort -notmatch '^COM[0-9]+$') { throw 'Check the wired ESP32-S3 port.' }
+idf.py -B build-bench -p $probePort flash
+```
+
+After verification and boot, look for your Wi-Fi network. The reference configuration also prints `2.4 GHz AP` and `TX17 RX18 115200 8N1` on the ESP32-S3’s native USB console.
+
+## Wiring
+
+Power down both boards first. The reference setup uses **3.3 V logic**. Check each board’s supply requirements separately. The table covers signals and ground only. All GPIO numbers refer to the probe. Find the target’s RX and TX from its schematic and firmware. To remove the wired path to the PC, check the car’s power supply before disconnecting USB and any other conductive links.
+
+| ESP32-S3 probe | Direction | Target signal |
+|---|:---:|---|
+| GPIO11 (SWDIO) | ↔ | SWDIO |
+| GPIO12 (SWCLK) | → | SWCLK |
+| GPIO17 (TX) | → | RX |
+| GPIO18 (RX) | ← | TX |
+| GND | Common ground | GND |
+
+GPIO13 is reserved for reset and was left unconnected on the bench. The probe pins and Wi-Fi channel are fixed. You can change the baud rate from the PC.
+
+**Keep the target’s RX line high when idle.** During probe startup or reset, GPIO17 can briefly stop driving the line. Noise on a floating RX input can look like a start bit, causing stray bytes or framing errors that disrupt the first command. If nothing else reliably holds RX high, enable the target’s internal pull-up before enabling UART reception. It only takes effect once the target configures the pin. If RX must stay high from power-on, choose an external pull-up appropriate for the circuit.
 
 ## Use the probe on Windows
 
-Check that the composite device hardware IDs in Device Manager match your local VID and PID. Update any tool filters that use the old pair. The preview still uses the [bench manufacturer string and fixed serial number](THIRD_PARTY_NOTICES.md#usb-device-identity). Use a single probe and confirm the target before programming.
+**Install the [usbip-win2 client and driver](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1)** and restart if prompted. The bench used version 0.9.8.1. Power both boards and join the network you configured. The probe accepts one client on channel 1 in the 2.4 GHz band. Use it only in a trusted environment.
 
-1. Install [usbip-win2](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1) and complete the driver setup. The reference setup used Windows 11 and usbip-win2 0.9.8.1.
-2. Join the ESP32-S3 access point. Use a trusted network. In PowerShell, check existing imports first, then import the probe once.
+**Check existing imports** in PowerShell. Adjust the path if you installed the client elsewhere.
 
-   ```powershell
-   $usbip = 'C:/Program Files/USBip/usbip.exe'
-   & $usbip port
-   & $usbip attach -r 192.168.4.1 -b 1-1 --once --receive-mode zero-copy
-   & $usbip port
-   ```
+```powershell
+$usbip = 'C:/Program Files/USBip/usbip.exe'
+& $usbip port
+```
 
-3. Record the new USB/IP port. In Device Manager find the new COM port and the WinUSB debug interface. Use CMSIS-DAP and SWD, starting at 100 kHz. Check target identification before writing anything. Open the wireless COM port at 115200 8N1. The wired console on the ESP32-S3 is a separate port.
-4. Close the terminal and programmer. Run `& $usbip detach -p <port>` with the USB/IP port number from step 3, then verify removal with `& $usbip port`. The COM number is different from the USB/IP import number.
+**Attach once** if the probe isn’t already listed. Note the new **USB/IP port number** for detaching later.
+
+```powershell
+& $usbip attach -r 192.168.4.1 -b 1-1 --once --receive-mode zero-copy
+& $usbip port
+```
+
+**Check Device Manager.** Match the composite device’s hardware IDs to your local USB settings. Look for both a WinUSB debug interface and a new USB serial port. Update any tools that filter on old IDs.
+
+```text
+  Keil / pyOCD          Serial terminal
+       |                       |
+    WinUSB               USB Serial
+       +-----------+-----------+
+          USB/IP (usbip-win2)
+                   |
+            Wi-Fi / TCP/IP
+                   |
+        ESP32-S3 USB/IP server
+       +-----------+-----------+
+  CMSIS-DAP v2             CDC-ACM
+       | SWD                   | UART
+       +--------- STM32 -------+
+```
+
+Keep the three ports straight. The **wired COM port** flashes the ESP32-S3. The **wireless COM port** carries STM32 serial data. The **USB/IP port number** identifies this import.
+
+## First checks
+
+Start with a read-only check. For serial logs alone, skip to step 2.
+
+1. **Identify the target.** In Keil µVision or a tool such as pyOCD in VS Code, disable automatic downloads, select CMSIS-DAP and SWD, and start at 100 kHz. A debug port ID confirms communication. Check the actual chip and flash capacity separately.
+2. **Check both serial directions.** Open the wireless COM port at the target’s baud rate. The probe starts at **115200, 8 data bits, no parity, 1 stop bit, no flow control**. Assert **DTR (Data Terminal Ready)** to enable forwarding. Wait for the target to start. Send a harmless query it supports and check the reply before sending another. Boot logs alone confirm only the target-to-PC direction.
+3. **Program the STM32 over Wi-Fi (optional).** Verify the target project, recoverable backup, erase range and flash algorithm. Use Keil’s **Download** command or a configured pyOCD workflow to write **the STM32 project’s image**. Never write the probe’s `wireless_esp_dap.bin` to the STM32. Compare a readback with the intended image, start the application and check its version, heartbeat or serial reply. After a temporary test, restore and verify the original firmware. Erase coverage depends on the project and tool settings.
+4. **Disconnect.** Wait for the last reply you need. Close the serial terminal and debug session. Enter the USB/IP port number for this import below and check that the probe disappears from the final list.
+
+```powershell
+& $usbip port
+$importPort = Read-Host 'Enter the USB/IP port number for this import'
+if ($importPort -notmatch '^[0-9]+$') { throw 'Check the USB/IP port number.' }
+& $usbip detach -p $importPort
+& $usbip port
+```
+
+### Changing the baud rate
+
+Switched the target from 115200 to 9600? Set the same rate in your terminal. You can leave the probe firmware alone. It supports **9600, 19200, 38400, 57600, 115200, 230400, 460800 and 921600** and returns to 115200 on reboot. The target firmware controls its own UART. All eight rates were tested offline. The hardware checks used 9600 and 115200.
+
+Pause traffic in both directions, let transmissions finish and read any remaining data first. The probe rejects changes while transmitting and clears its receive buffer when switching to a different rate. Keep DTR asserted during use. Data received while DTR is low may be discarded when forwarding resumes.
+
+**For important commands, wait for the target’s reply before closing the port.** If the terminal lowers DTR on close, the probe stops accepting new writes. Normally it acknowledges the DTR request once it has handed all queued bytes to the UART hardware. The hardware may still be sending the last few bytes. A successful close doesn’t confirm delivery. Cancelling a pending write cannot recall bytes already passed to the UART hardware.
+
+### Grouping DAP commands
+
+If you’re writing host software, use `DAP_ExecuteCommands` to run several commands in one packet. For multiple packets, queue them with `DAP_QueueCommands` and trigger execution with `DAP_ExecuteCommands`. The probe has 10 request slots. Work in progress and unread replies also occupy slots. Starting empty, queue at most nine packets and reserve one slot for the trigger. Check each result. A later failure won’t undo earlier operations on the target.
+
+## Bench results
+
+We tested the current firmware on a stationary bench with an ESP32-S3 (16 MiB flash) and an STM32F103C8T6. The PC powered the probe over USB. The target had a separate supply. See [Validation](VALIDATION.md) for the scope and repeatable checks.
+
+- **Windows 11.** Both functions appeared under one composite device. Serial queries worked alongside SWD reads and grouped DAP commands. Detaching, reattaching and toggling DTR worked. With both tools closed, the import returned after a Wi-Fi interruption without a manual attach. Reopening the tools worked. Recovery of a live Keil session or its breakpoints remains untested.
+- **Ubuntu VM.** The kernel USB/IP client handled serial traffic and SWD reads together. Normal reimport worked. Losing Wi-Fi with the serial port open invalidated the old handle. Reimporting and reopening the port restored communication.
+- **Large serial writes.** Direct USB/IP tests from Windows at 115200 and 9600 baud checked the bytes received by the target, including a cancellation case. At both rates, a DAP reply arrived before the large write finished. Other cancellation points, multiple outstanding writes and the full set of baud rates remain unverified on hardware.
+- **Serial data loss.** In one Windows test, one 64-byte frame went missing when the application paused reading. The host reported no error. A separate direct USB/IP test deliberately exceeded the receive capacity and got an overrun indication. The cause of the Windows loss remains unknown.
+- **Keil µVision.** The first download reported `Erase Failed!RDDI-DAP Error`. A full readback showed the original flash contents were intact. After a fresh import, we programmed and ran a test image that changed only the first flash page, then restored the original application. Independent full-flash readbacks confirmed both images. In a separate incident, the debug session ended unexpectedly after the first single-step and left the target halted. Follow-up tests covered programming, breakpoints, stepping, normal exit and re-entry. In six follow-up cycles on one import, the target answered serial queries after every exit, including two exits directly from a halted state. **Neither failure recurred in follow-up tests. Both causes remain unknown.**
+- **Probe diagnostics.** After we deliberately halted the ESP32-S3 cores for inspection, USB/IP connections timed out. Restarting the probe with the same firmware restored service. The cause is unclear.
+
+Wireless replies can occasionally take a long time. Serial and debug traffic share a TCP connection, so multiple pending writes can still delay debug requests. Unread DAP replies can also affect later commands. Earlier VS Code tests covered a configured programming workflow and one serial query at a time. The default GUI buttons, unattended operation and long-term reliability remain unverified.
+
+## Troubleshooting
+
+| Symptom | What to check first |
+|---|---|
+| Build stops at the USB ID check | Check the local file, both IDs, their format and the nonzero vendor ID. Use the offline checks until you can confirm authorization. |
+| Wi-Fi is visible but the COM port is missing | Check driver installation, the import list and driver bindings for both WinUSB and USB Serial. |
+| No reply to the first command | Check that the target is running, then check the COM port, DTR, both baud rates, crossed TX/RX and the target RX pull-up. Wait for startup and try a harmless query. |
+| Rate change fails or text is garbled | Drain old data, wait for transmission to finish and match the target to a supported rate. |
+| Missing data after a burst or a pause | Keep reading continuously. Send one query at a time and check sequence numbers or checksums where possible. Some replies also went missing in earlier burst tests. Sustained lossless transfer is unproven. |
+| Keil reports an error, exits unexpectedly or gets mismatched replies | Stop sending commands. Save the error and logs, check whether the target is halted and verify flash contents after a failed download. Avoid blind retries, resets or resumes. Once you’ve recorded the state, close both tools, check the import number, detach, reattach and start a fresh session. |
+| Wi-Fi drops | Pause writes. Check power and target state. Once Wi-Fi returns, run `& $usbip port` before attaching again. Recheck the device and target even if the import returns on its own. |
 
 ## Acknowledgments
 
-We thank the developers and contributors of these projects.
+Thanks to the developers and contributors behind these projects.
 
-- [windowsair/wireless-esp8266-dap](https://github.com/windowsair/wireless-esp8266-dap) provided the firmware base. We added native UART pass-through alongside the debug interface and contributed the bulk OUT byte-count fix upstream in [PR #116](https://github.com/windowsair/wireless-esp8266-dap/pull/116).
-- [vadimgrn/usbip-win2](https://github.com/vadimgrn/usbip-win2) provides the Windows USB/IP client and virtual USB drivers used in our reference setup. They let Windows discover both the debug interface and the serial port over Wi-Fi.
-- [cezanne/usbip-win](https://github.com/cezanne/usbip-win) provided the v0.3.5 client we used for compatibility testing on PR #116.
+- [windowsair/wireless-esp8266-dap](https://github.com/windowsair/wireless-esp8266-dap) provided the firmware base. We added native serial forwarding alongside the debug interface and contributed a fix for the debug bulk OUT completion length in [PR #116](https://github.com/windowsair/wireless-esp8266-dap/pull/116).
+- Arm provides the [CMSIS-DAP reference firmware](https://github.com/ARM-software/CMSIS-DAP). We ported the CMSIS-DAP command handling as part of the windowsair firmware above. See [Third-party notices](THIRD_PARTY_NOTICES.md) for provenance and licenses.
+- [vadimgrn/usbip-win2](https://github.com/vadimgrn/usbip-win2) provided the Windows USB/IP client and virtual USB driver used on the bench.
+- [cezanne/usbip-win](https://github.com/cezanne/usbip-win) v0.3.5 was used for compatibility testing of PR #116.
 
 ## License
 
-This independent community project uses the upstream [MIT License](LICENSE) without additional conditions. Third-party components retain their own licenses. See [third-party notices](THIRD_PARTY_NOTICES.md). The Windows USB/IP drivers are installed separately and are not distributed in this repository.
+This project retains the upstream [MIT License](LICENSE) with no additional conditions. Third-party components retain their own licenses. See [Third-party notices](THIRD_PARTY_NOTICES.md). Install the Windows USB/IP driver separately. This repository does not distribute it.
+
+## Disclaimer
+
+This project is provided as is, without any guarantee of suitability for a particular purpose or compatibility with specific devices. Check power, logic levels, wiring, target, firmware and erase and write ranges before use. Back up important data and verify that you can restore it. To the extent permitted by applicable law, the authors and contributors accept no liability for damage to the target, probe, PC or other equipment, or for loss of programs or data arising from use of this project.
