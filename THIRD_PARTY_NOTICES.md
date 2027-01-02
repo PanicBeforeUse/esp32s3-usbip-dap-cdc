@@ -2,7 +2,7 @@
 
 This experimental ESP32-S3 variant derives from [windowsair/wireless-esp8266-dap at 3c1db6d](https://github.com/windowsair/wireless-esp8266-dap/tree/3c1db6de90b2657fbbccfbc984378486f397da70). The original [MIT license](LICENSE) and copyright notices are retained. Individual components retain their own terms.
 
-Changes from that baseline include the [bulk OUT completion length fix](https://github.com/windowsair/wireless-esp8266-dap/pull/116), a CDC-ACM interface alongside CMSIS-DAP v2, UART1 forwarding, USB/IP session handling, a 16 MiB ESP32-S3 access-point profile, local Wi-Fi settings and offline tests.
+Changes from that baseline include the [bulk OUT completion length fix](https://github.com/windowsair/wireless-esp8266-dap/pull/116), composite and separate USB/IP devices for CMSIS-DAP v2 and CDC-ACM, UART1 forwarding, USB/IP session handling, a 16 MiB ESP32-S3 access-point profile, local Wi-Fi settings and offline tests.
 
 | Source | Material and notices |
 |---|---|
@@ -17,8 +17,11 @@ The original project also credits [cezanne/usbip-win](https://github.com/cezanne
 
 ## USB device identity
 
-Earlier hardware tests used the upstream example IDs. This source preview supplies no default VID or PID. [Configure your own authorized pair](README.md#build-the-esp32-s3-firmware) in the local build file. The [generated definitions](components/USBIP/probe_usb_ids.h.in) are shared by the USB/IP server and the USB device descriptor.
+Earlier hardware tests used the upstream example IDs. This source provides no default VID or PID. [Configure authorized IDs](README.md#build-the-esp32-s3-firmware) in `usb_ids.local.cmake`. The [generated definitions](components/USBIP/probe_usb_ids.h.in) supply both USB/IP and the USB descriptors.
 
-The numeric settings do not change the bench strings. [The USB handler](components/USBIP/usb_handle.c) reports `windowsair`, `Wireless ESP CMSIS-DAP` and serial `1234`. [CMSIS-DAP information calls](components/DAP/config/DAP_config.h) report `windowsair`, `CMSIS-DAP v2` and `1234` separately. The older KEIL and LPC-Link-II arrays in [usb_descriptor.c](components/USBIP/usb_descriptor.c) are not selected by the handler.
+- **Composite (default)** — `PROBE_USB_VID` and `PROBE_USB_PID` identify `1-1`. [USB strings](components/USBIP/usb_handle.c) are `windowsair`, `Wireless ESP CMSIS-DAP` and `1234`. [CMSIS-DAP information calls](components/DAP/config/DAP_config.h) return `windowsair`, `CMSIS-DAP v2` and `1234`. Use one probe at a time because this serial number is fixed.
+- **Dual** — The [two devices](components/USBIP/usb_dual.c) share `PROBE_USB_VID` and manufacturer `AIDB`. `1-1` is `AIDB CMSIS-DAP` (`PROBE_USB_DAP_PID`), and `1-2` is `AIDB UART` (`PROBE_USB_CDC_PID`). Use distinct nonzero PIDs and leave `PROBE_USB_PID` blank. CMSIS-DAP reports the debugger’s USB strings.
+
+Both standalone devices expose the [factory MAC address](main/usbip_sessions.c) as a shared 12-digit uppercase hexadecimal serial number. Redact this hardware identifier from device paths, logs, screenshots and packet captures before sharing them.
 
 No USB ID assignment, vendor endorsement or product certification is claimed. [Keil's USB guidance](https://www.keil.com/pack/Doc/MW/USB/html/group__usbd.html) excludes its default vendor ID from final products. See the [USB-IF VID policy](https://usb.org/usb-if-policy-regarding-vendor-id-numbers-vids). Before distributing a product, align the manufacturer string with the authorized identity and provide a stable, distinct serial number for each unit. Preserve the [CMSIS-DAP interface identifiers required by Arm](https://arm-software.github.io/CMSIS-DAP/latest/dap_firmware.html).

@@ -1,10 +1,10 @@
 # ESP32-S3 USB/IP — CMSIS-DAP v2 + CDC-ACM
 
-**Flash an STM32 and use its serial port over Wi-Fi with one ESP32-S3.** Join the probe’s Wi-Fi network and import one composite USB device into Windows over USB/IP. You get a CMSIS-DAP v2 debugger and a standard COM port (CDC-ACM). The PC needs a USB/IP driver. No dedicated wireless receiver is required.
+**Flash an STM32 and use its serial port over Wi-Fi with one ESP32-S3.** Join the probe’s Wi-Fi network and import the probe over USB/IP. By default one composite USB device provides a CMSIS-DAP v2 debugger and a standard COM port (CDC-ACM) on Windows. Build in **dual-device mode** to attach and detach the debugger and serial port independently. The PC needs a USB/IP driver. No dedicated wireless receiver is required.
 
-**Experimental.** We built this firmware from a fresh checkout and ran the offline checks successfully. Bench tests covered Windows 11 and an Ubuntu VM, including serial I/O alongside SWD reads. Keil µVision programmed the target and restored the original firmware. **One download failed, one debug session ended unexpectedly with the target halted, and a frame went missing when a Windows application paused reading.** See [Bench results](#bench-results) before relying on the probe.
+**Experimental.** Validation of this revision is limited to offline checks. Hardware results below are from the **v0.2.0 composite firmware**. Bench tests covered Windows 11 and an Ubuntu VM, including serial I/O alongside SWD reads. Keil µVision programmed the target and restored the original firmware. **One download failed, one debug session ended unexpectedly with the target halted, and a frame went missing when a Windows application paused reading.** See [Bench results](#bench-results) before relying on the probe.
 
-[Build](#build-the-esp32-s3-firmware) · [Wiring](#wiring) · [Connect](#use-the-probe-on-windows) · [First checks](#first-checks) · [Baud rates](#changing-the-baud-rate) · [DAP commands](#grouping-dap-commands) · [Troubleshooting](#troubleshooting) · [Validation](VALIDATION.md) · [中文](README.zh-CN.md)
+[Build](#build-the-esp32-s3-firmware) · [Wiring](#wiring) · [Windows](#use-the-probe-on-windows) · [Linux](#use-the-probe-on-linux) · [First checks](#first-checks) · [Baud rates](#changing-the-baud-rate) · [DAP commands](#grouping-dap-commands) · [Troubleshooting](#troubleshooting) · [Validation](VALIDATION.md) · [中文](README.zh-CN.md)
 
 ## When this helps
 
@@ -59,7 +59,7 @@ MCP tools run on the PC. If you already have a probe and only need serial access
 
 ## Build the ESP32-S3 firmware
 
-**Check your USB IDs first.** You need a vendor ID (VID) you’re authorized to use and a product ID (PID) assigned by that vendor. Windows uses them even over Wi-Fi. The source license grants no rights to upstream IDs, so the template leaves both blank. If you don’t have IDs yet, you can still clone the repository and run the [offline checks](VALIDATION.md#offline-check) without a board. See the [USB-IF policy](https://usb.org/usb-if-policy-regarding-vendor-id-numbers-vids) and [Keil’s notes on default IDs](https://www.keil.com/pack/Doc/MW/USB/html/group__usbd.html).
+**Check your USB IDs first.** You need a vendor ID (VID) you’re authorized to use and one product ID (PID) assigned by that vendor for the composite device, or two distinct nonzero PIDs for dual-device mode. Windows uses them even over Wi-Fi. The source license grants no rights to upstream IDs, so the template leaves the fields blank. If you don’t have IDs yet, you can still clone the repository and run the [offline checks](VALIDATION.md#offline-check) without a board. See the [USB-IF policy](https://usb.org/usb-if-policy-regarding-vendor-id-numbers-vids) and [Keil’s notes on default IDs](https://www.keil.com/pack/Doc/MW/USB/html/group__usbd.html).
 
 ### 1. Clone the repository
 
@@ -84,21 +84,30 @@ if (-not (Test-Path usb_ids.local.cmake)) {
 if (-not (Test-Path main/wifi_local.h)) {
     Copy-Item main/wifi_local.example.h main/wifi_local.h
 }
+if (-not (Test-Path sdkconfig)) {
+    Copy-Item sdkconfig.bench sdkconfig
+}
 ```
 
 | File | Setting | Value |
 |---|---|---|
 | `usb_ids.local.cmake` | `PROBE_USB_VID` | Required. A nonzero vendor ID written as `0x` followed by four hexadecimal digits |
-| `usb_ids.local.cmake` | `PROBE_USB_PID` | Required. The assigned product ID in the same format, including leading zeros |
+| `usb_ids.local.cmake` | `PROBE_USB_PID` | Composite only. The assigned product ID in the same format, including leading zeros |
+| `usb_ids.local.cmake` | `PROBE_USB_DAP_PID`, `PROBE_USB_CDC_PID` | Dual only. The debugger and serial PIDs, respectively, in the same format |
 | `main/wifi_local.h` | `PROBE_AP_SSID` | Wi-Fi network name, 1–32 bytes. Defaults to `ESP32S3-DAP` |
 | `main/wifi_local.h` | `PROBE_AP_PASSWORD` | Remove the leading `//` and replace the example with a unique password of 8–63 ASCII characters |
 
-Leave the [USB template](usb_ids.example.cmake) and [Wi-Fi template](main/wifi_local.example.h) unchanged. Git ignores both local copies, but **the compiled firmware contains your Wi-Fi password**. Keep it private. The build checks ID syntax only. The manufacturer string and serial number are fixed, so use one probe at a time. See [USB device identity](THIRD_PARTY_NOTICES.md#usb-device-identity).
+**Choose a mode.** The commands above copy `sdkconfig.bench` to `sdkconfig` on first use. If `sdkconfig` already exists, back up any local settings you need and verify that it is based on the current profile before building. Keep the tracked profile and templates unchanged.
+
+- **Composite (default)** — Leave `CONFIG_AIDB_DUAL_USB` disabled. Set the VID and `PROBE_USB_PID`. Leave the two standalone PIDs blank.
+- **Dual** — Set `CONFIG_AIDB_DUAL_USB=y` in `sdkconfig`. Replace the existing entry or add a new line if absent. Set the VID and both standalone PIDs. Leave `PROBE_USB_PID` blank. If upgrading, check for missing fields against the [USB template](usb_ids.example.cmake).
+
+Git ignores `sdkconfig` and the local USB and [Wi-Fi](main/wifi_local.example.h) settings. **The compiled firmware contains your Wi-Fi password.** Keep it private. The build cannot check authorization. In dual mode the USB serial number exposes the probe’s factory MAC address. Redact it from logs and screenshots. See [USB device identity](THIRD_PARTY_NOTICES.md#usb-device-identity).
 
 ### 3. Build and inspect the image
 
 ```powershell
-idf.py -B build-bench -D SDKCONFIG=sdkconfig.bench -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench.defaults' -D IDF_TARGET=esp32s3 build
+idf.py -B build-bench -D SDKCONFIG=sdkconfig -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench.defaults' -D IDF_TARGET=esp32s3 build
 if ($LASTEXITCODE -ne 0) { throw 'Build failed. Stop before flashing.' }
 python -m esptool --chip esp32s3 image-info build-bench/wireless_esp_dap.bin
 Get-Content build-bench/flash_args
@@ -145,14 +154,23 @@ $usbip = 'C:/Program Files/USBip/usbip.exe'
 & $usbip port
 ```
 
-**Attach once** if the probe isn’t already listed. Note the new **USB/IP port number** for detaching later.
+**Attach only the devices you need.** Each accepts one import at a time. Check the firmware mode and skip any device already listed. Record each new **USB/IP port number** for detaching later.
+
+In composite mode, `1-1` provides both functions. In dual mode, `1-1` is the debugger only (`AIDB CMSIS-DAP`). Skip this command for serial-only use in dual mode.
 
 ```powershell
 & $usbip attach -r 192.168.4.1 -b 1-1 --once --receive-mode zero-copy
 & $usbip port
 ```
 
-**Check Device Manager.** Match the composite device’s hardware IDs to your local USB settings. Look for both a WinUSB debug interface and a new USB serial port. Update any tools that filter on old IDs.
+For serial access in dual mode, attach `1-2` (`AIDB UART`).
+
+```powershell
+& $usbip attach -r 192.168.4.1 -b 1-2 --once --receive-mode zero-copy
+& $usbip port
+```
+
+**Check Device Manager.** Match the VID and PID of each import to your local settings. Look for WinUSB on the debugger and a new COM port for serial. In dual mode the two devices have different PIDs and the same serial number. Update any tools that filter on old IDs.
 
 ```text
   Keil / pyOCD          Serial terminal
@@ -172,14 +190,23 @@ $usbip = 'C:/Program Files/USBip/usbip.exe'
 
 Keep the three ports straight. The **wired COM port** flashes the ESP32-S3. The **wireless COM port** carries STM32 serial data. The **USB/IP port number** identifies this import.
 
+## Use the probe on Linux
+
+With the Linux `usbip` client and `vhci_hcd` available, join the probe’s Wi-Fi and check `usbip port`. The bus IDs match Windows. Attach only missing devices. In dual mode you can run either command or both.
+
+- `sudo usbip attach -r 192.168.4.1 -b 1-1` imports the composite device or the debugger in dual mode.
+- `sudo usbip attach -r 192.168.4.1 -b 1-2` imports the serial port in dual mode only.
+
+Match the imported VID/PID and serial number before selecting `/dev/ttyACM*`. After closing the relevant tool, use `sudo usbip detach -p PORT` with the local port number from `usbip port` for each device you want to release.
+
 ## First checks
 
 Start with a read-only check. For serial logs alone, skip to step 2.
 
 1. **Identify the target.** In Keil µVision or a tool such as pyOCD in VS Code, disable automatic downloads, select CMSIS-DAP and SWD, and start at 100 kHz. A debug port ID confirms communication. Check the actual chip and flash capacity separately.
-2. **Check both serial directions.** Open the wireless COM port at the target’s baud rate. The probe starts at **115200, 8 data bits, no parity, 1 stop bit, no flow control**. Assert **DTR (Data Terminal Ready)** to enable forwarding. Wait for the target to start. Send a harmless query it supports and check the reply before sending another. Boot logs alone confirm only the target-to-PC direction.
+2. **Check both serial directions.** Open the wireless port (COM on Windows, `/dev/ttyACM*` on Linux) at the target’s baud rate. The probe starts at **115200, 8 data bits, no parity, 1 stop bit, no flow control**. Assert **DTR (Data Terminal Ready)** to enable forwarding. Wait for the target to start. Send a harmless query it supports and check the reply before sending another. Boot logs alone confirm only the target-to-PC direction.
 3. **Program the STM32 over Wi-Fi (optional).** Verify the target project, recoverable backup, erase range and flash algorithm. Use Keil’s **Download** command or a configured pyOCD workflow to write **the STM32 project’s image**. Never write the probe’s `wireless_esp_dap.bin` to the STM32. Compare a readback with the intended image, start the application and check its version, heartbeat or serial reply. After a temporary test, restore and verify the original firmware. Erase coverage depends on the project and tool settings.
-4. **Disconnect.** Wait for the last reply you need. Close the serial terminal and debug session. Enter the USB/IP port number for this import below and check that the probe disappears from the final list.
+4. **Disconnect.** Wait for the last reply you need. Close the tools using the device you want to release. In dual mode you can keep the other device attached. On Windows, run the following once per import you want to release and check the final list.
 
 ```powershell
 & $usbip port
@@ -191,7 +218,7 @@ if ($importPort -notmatch '^[0-9]+$') { throw 'Check the USB/IP port number.' }
 
 ### Changing the baud rate
 
-Switched the target from 115200 to 9600? Set the same rate in your terminal. You can leave the probe firmware alone. It supports **9600, 19200, 38400, 57600, 115200, 230400, 460800 and 921600** and returns to 115200 on reboot. The target firmware controls its own UART. All eight rates were tested offline. The hardware checks used 9600 and 115200.
+Switched the target from 115200 to 9600? Set the same rate in your terminal. You can leave the probe firmware alone. It supports **9600, 19200, 38400, 57600, 115200, 230400, 460800 and 921600** and returns to 115200 on reboot. The target firmware controls its own UART. The v0.2.0 checks covered all eight rates offline. Hardware checks used 9600 and 115200.
 
 Pause traffic in both directions, let transmissions finish and read any remaining data first. The probe rejects changes while transmitting and clears its receive buffer when switching to a different rate. Keep DTR asserted during use. Data received while DTR is low may be discarded when forwarding resumes.
 
@@ -203,7 +230,7 @@ If you’re writing host software, use `DAP_ExecuteCommands` to run several comm
 
 ## Bench results
 
-We tested the current firmware on a stationary bench with an ESP32-S3 (16 MiB flash) and an STM32F103C8T6. The PC powered the probe over USB. The target had a separate supply. See [Validation](VALIDATION.md) for the scope and repeatable checks.
+These results cover **v0.2.0 in composite mode** on a stationary bench with an ESP32-S3 (16 MiB flash) and an STM32F103C8T6. The PC powered the probe over USB. The target had a separate supply. See [Validation](VALIDATION.md) for the scope and repeatable checks.
 
 - **Windows 11.** Both functions appeared under one composite device. Serial queries worked alongside SWD reads and grouped DAP commands. Detaching, reattaching and toggling DTR worked. With both tools closed, the import returned after a Wi-Fi interruption without a manual attach. Reopening the tools worked. Recovery of a live Keil session or its breakpoints remains untested.
 - **Ubuntu VM.** The kernel USB/IP client handled serial traffic and SWD reads together. Normal reimport worked. Losing Wi-Fi with the serial port open invalidated the old handle. Reimporting and reopening the port restored communication.
@@ -212,19 +239,21 @@ We tested the current firmware on a stationary bench with an ESP32-S3 (16 MiB fl
 - **Keil µVision.** The first download reported `Erase Failed!RDDI-DAP Error`. A full readback showed the original flash contents were intact. After a fresh import, we programmed and ran a test image that changed only the first flash page, then restored the original application. Independent full-flash readbacks confirmed both images. In a separate incident, the debug session ended unexpectedly after the first single-step and left the target halted. Follow-up tests covered programming, breakpoints, stepping, normal exit and re-entry. In six follow-up cycles on one import, the target answered serial queries after every exit, including two exits directly from a halted state. **Neither failure recurred in follow-up tests. Both causes remain unknown.**
 - **Probe diagnostics.** After we deliberately halted the ESP32-S3 cores for inspection, USB/IP connections timed out. Restarting the probe with the same firmware restored service. The cause is unclear.
 
-Wireless replies can occasionally take a long time. Serial and debug traffic share a TCP connection, so multiple pending writes can still delay debug requests. Unread DAP replies can also affect later commands. Earlier VS Code tests covered a configured programming workflow and one serial query at a time. The default GUI buttons, unattended operation and long-term reliability remain unverified.
+Wireless replies can occasionally take a long time. In composite mode, serial and debug traffic share a TCP connection, so multiple pending writes can delay debug requests. Dual mode gives each device its own TCP connection. Both still share Wi-Fi and probe resources. Unread DAP replies can also affect later commands. Earlier VS Code tests covered a configured programming workflow and one serial query at a time. The default GUI buttons, unattended operation and long-term reliability remain unverified.
 
 ## Troubleshooting
 
 | Symptom | What to check first |
 |---|---|
-| Build stops at the USB ID check | Check the local file, both IDs, their format and the nonzero vendor ID. Use the offline checks until you can confirm authorization. |
-| Wi-Fi is visible but the COM port is missing | Check driver installation, the import list and driver bindings for both WinUSB and USB Serial. |
+| Build stops at the USB ID check | Check the mode, ID format and nonzero VID. Dual mode needs distinct nonzero PIDs and an empty composite PID. Use the offline checks until you can confirm authorization. |
+| Wi-Fi is visible but the COM port is missing | Check the driver and USB Serial binding. Look for `1-1` in composite mode or `1-2` in dual mode. Attach only the missing device. |
 | No reply to the first command | Check that the target is running, then check the COM port, DTR, both baud rates, crossed TX/RX and the target RX pull-up. Wait for startup and try a harmless query. |
 | Rate change fails or text is garbled | Drain old data, wait for transmission to finish and match the target to a supported rate. |
 | Missing data after a burst or a pause | Keep reading continuously. Send one query at a time and check sequence numbers or checksums where possible. Some replies also went missing in earlier burst tests. Sustained lossless transfer is unproven. |
 | Keil reports an error, exits unexpectedly or gets mismatched replies | Stop sending commands. Save the error and logs, check whether the target is halted and verify flash contents after a failed download. Avoid blind retries, resets or resumes. Once you’ve recorded the state, close both tools, check the import number, detach, reattach and start a fresh session. |
 | Wi-Fi drops | Pause writes. Check power and target state. Once Wi-Fi returns, run `& $usbip port` before attaching again. Recheck the device and target even if the import returns on its own. |
+
+**Unexpected serial disconnect in dual mode.** When the probe detects a connection error, it discards unsent data in its software queue. Bytes already handed to the UART hardware may still reach the target. Check what the target actually did before retrying a write. Losing the Wi-Fi association invalidates both sessions. Check each mapping after reconnection and reopen the tools you need.
 
 ## Acknowledgments
 

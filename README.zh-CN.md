@@ -2,11 +2,11 @@
 
 **用一块 ESP32-S3 给 STM32 无线烧录、收发串口数据。** 电脑连上探针的 Wi-Fi 后，用 USB/IP 把它导入 Windows，就能看到一个 CMSIS-DAP v2 调试器和一个标准 COM 串口（CDC-ACM）。电脑需要 USB/IP 驱动，无需专用无线接收器。
 
-**实验版** · 现在可以在电脑上[调整串口波特率](#在线调整串口波特率)，也支持 [DAP 组合命令](#dap-组合命令)。参考台架使用带 16 MiB Flash 的 ESP32-S3 和 STM32F103C8T6。
+**实验版** · 默认导入一个 USB 复合设备，调试器和串口一起使用。也可以在构建时选择**双设备模式**，按需单独导入或分离调试器和串口。两种模式都支持[在线调整串口波特率](#在线调整串口波特率)和 [DAP 组合命令](#dap-组合命令)。
 
-本版在 Windows 11 和 Ubuntu 虚拟机上测过 USB/IP 导入、串口收发和 SWD 读取。Windows 上还用 Keil µVision 完成了无线烧录、读回比对、断点单步和原程序恢复。**Windows 停读串口时出现过丢字节，Keil 也出现过下载失败和意外退出调试。** 详见[本版实测](#本版实测)。
+**当前源码仅做离线验证，尚未上板。** v0.2.0 单设备版在 Windows 11 和 Ubuntu 虚拟机上测过 USB/IP 导入、串口收发和 SWD 读取。Windows 上还用 Keil µVision 完成了无线烧录、读回比对、断点单步和原程序恢复。**Windows 停读串口时出现过丢字节，Keil 也出现过下载失败和意外退出调试。** 详见[历史实测](#历史实测)。
 
-[首次安装](#首次安装) · [已有探针](#接线) · [无线连接](#连接探针) · [验证收发与下载](#首次验证) · [常见问题](#常见问题) · [实测范围](VALIDATION.md) · [English](README.md)
+[首次安装](#首次安装) · [已有探针](#接线) · [Windows 连接](#连接探针) · [Linux 连接](#linux-连接) · [验证收发与下载](#首次验证) · [常见问题](#常见问题) · [实测范围](VALIDATION.md) · [English](README.md)
 
 ## 什么时候用
 
@@ -46,7 +46,7 @@
 
 用一块带 16 MiB Flash 的 ESP32-S3 开发板和几根杜邦线就能搭起来，面包板可选。把探针固定在主控旁边，接好调试线和串口线，由车侧供电。电脑通过 Wi-Fi 连接探针。
 
-- **一个 USB 复合设备，两种功能。** 在 Windows 上导入一次，就能得到 CMSIS-DAP v2 调试器和标准 COM 串口，省下一块无线串口模块。
+- **一块探针，两种功能。** 默认在 Windows 上导入一次，就能得到 CMSIS-DAP v2 调试器和标准 COM 串口，省下一块无线串口模块。
 - **行驶时看曲线，停稳后刷程序。** 让主控通过串口发送左右轮速，试试在 [VOFA+](https://vofa.plus/) 里打开新增的 COM 口，按主控的数据格式绘图。小车停稳、禁用电机驱动后，就能无线烧录下一版程序。
 - **把重复操作交给 Codex。** 推荐搭配 VS Code、Arm Keil Studio 和 [CMSIS Developer Assistant](https://marketplace.visualstudio.com/items?itemName=Arm.cmsis-developer-assistant)。让 Codex 帮你改代码，通过模型上下文协议（MCP）调用构建工具，等你确认写入目标和范围后再烧录、核对串口应答。
 
@@ -89,7 +89,7 @@ MCP 运行在电脑上。已有探针、只用串口时，电脑端仅需 USB/IP
 
 ## 首次安装
 
-**先检查 USB 编号。** 构建需要有权使用的厂商编号（VID）及该厂商分配的产品编号（PID）。通过 Wi-Fi 导入后，Windows 仍会用它们识别设备。源码许可不授予上游编号的使用权，模板特意留空。没有可用编号时可以先克隆并做[离线检查](VALIDATION.md#offline-check)，无需连接板子。参见 [USB-IF 编号政策](https://usb.org/usb-if-policy-regarding-vendor-id-numbers-vids)和 [Keil 默认编号说明](https://www.keil.com/pack/Doc/MW/USB/html/group__usbd.html)。
+**先检查 USB 编号。** 构建需要有权使用的厂商编号（VID）及该厂商分配的产品编号（PID）。默认模式需要一个 PID，双设备模式需要两个不同的非零 PID。通过 Wi-Fi 导入后，Windows 仍会用它们识别设备。源码许可不授予上游编号的使用权，模板特意留空。没有可用编号时可以先克隆并做[离线检查](VALIDATION.md#offline-check)，无需连接板子。参见 [USB-IF 编号政策](https://usb.org/usb-if-policy-regarding-vendor-id-numbers-vids)和 [Keil 默认编号说明](https://www.keil.com/pack/Doc/MW/USB/html/group__usbd.html)。
 
 ### 1. 从 GitHub 获取源码
 
@@ -114,21 +114,30 @@ if (-not (Test-Path usb_ids.local.cmake)) {
 if (-not (Test-Path main/wifi_local.h)) {
     Copy-Item main/wifi_local.example.h main/wifi_local.h
 }
+if (-not (Test-Path sdkconfig)) {
+    Copy-Item sdkconfig.bench sdkconfig
+}
 ```
 
 | 文件 | 配置项 | 作用及填写方式 |
 |---|---|---|
 | `usb_ids.local.cmake` | `PROBE_USB_VID` | USB 厂商编号。必填，非零，格式为 `0x` 加四位十六进制数 |
-| `usb_ids.local.cmake` | `PROBE_USB_PID` | 该厂商下的产品编号。必填，格式同上，保留前导零 |
+| `usb_ids.local.cmake` | `PROBE_USB_PID` | 仅默认模式填写，复合设备的 PID，格式同上，保留前导零 |
+| `usb_ids.local.cmake` | `PROBE_USB_DAP_PID`、`PROBE_USB_CDC_PID` | 仅双设备模式填写，依次为调试器和串口的 PID，格式同上 |
 | `main/wifi_local.h` | `PROBE_AP_SSID` | 电脑要连接的热点名。默认 `ESP32S3-DAP`，可改为 1–32 字节 |
 | `main/wifi_local.h` | `PROBE_AP_PASSWORD` | 热点口令。去掉行首 `//`，将示例值替换为独立的 8–63 个 ASCII 字符 |
 
-编辑两个本地副本，保留[编号模板](usb_ids.example.cmake)和[热点模板](main/wifi_local.example.h)原样。两个副本已被 Git 忽略，**编译后的固件仍含热点口令**。编号格式检查不能验证授权。厂商字符串和序列号目前固定，建议一次只连接一台探针。[设备身份细节](THIRD_PARTY_NOTICES.md#usb-device-identity)
+**选择一种模式。** 上面的命令只在 `sdkconfig` 不存在时复制 `sdkconfig.bench`。已有 `sdkconfig` 时，先确认它基于当前的 `sdkconfig.bench`，并备份需要保留的本地设置。只编辑本地副本，保留仓库配置和模板原样。
+
+- **默认单设备**　保持 `CONFIG_AIDB_DUAL_USB` 关闭，填写 VID 和 `PROBE_USB_PID`，另两个 PID 留空。
+- **双设备**　在 `sdkconfig` 中设置 `CONFIG_AIDB_DUAL_USB=y`（已有该项就替换，否则另起一行添加）。填写 VID 和两个独立 PID，`PROBE_USB_PID` 留空。若沿用旧的编号文件，可对照[编号模板](usb_ids.example.cmake)补齐字段。
+
+Git 忽略 `sdkconfig`、`usb_ids.local.cmake` 和 `main/wifi_local.h`。热点配置见[模板](main/wifi_local.example.h)。**编译后的固件仍含热点口令**。构建检查不能验证编号授权。双设备的 USB 序列号会暴露探针的出厂 MAC 地址，分享日志或截图前请脱敏。[设备身份细节](THIRD_PARTY_NOTICES.md#usb-device-identity)
 
 ### 3. 构建并检查探针固件
 
 ```powershell
-idf.py -B build-bench -D SDKCONFIG=sdkconfig.bench -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench.defaults' -D IDF_TARGET=esp32s3 build
+idf.py -B build-bench -D SDKCONFIG=sdkconfig -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.bench.defaults' -D IDF_TARGET=esp32s3 build
 if ($LASTEXITCODE -ne 0) { throw '构建失败，停止安装' }
 python -m esptool --chip esp32s3 image-info build-bench/wireless_esp_dap.bin
 Get-Content build-bench/flash_args
@@ -175,14 +184,23 @@ $usbip = 'C:/Program Files/USBip/usbip.exe'
 & $usbip port
 ```
 
-**导入一次。** 确认这台探针尚未导入后执行一次。记录新增的 **USB/IP 端口号**，退出时要用。
+**按固件模式导入。** 先核对固件模式和已有映射。每个设备同时只允许一个导入连接，分别记下新增的 **USB/IP 端口号**，退出时要用。只需要双设备模式的串口时，跳过第一条 `attach`。
+
+默认模式的 `1-1` 同时提供调试器和串口。双设备模式的 `1-1` 只提供调试器（`AIDB CMSIS-DAP`）。
 
 ```powershell
 & $usbip attach -r 192.168.4.1 -b 1-1 --once --receive-mode zero-copy
 & $usbip port
 ```
 
-**核对结果。** 在 Windows 设备管理器核对 USB 复合设备的硬件 ID 与本地 VID/PID。应同时看到 WinUSB 调试接口和新增的 USB 串口。若工具按旧编号筛选，更新筛选条件。
+双设备模式下，需要串口（`AIDB UART`）时单独导入 `1-2`。
+
+```powershell
+& $usbip attach -r 192.168.4.1 -b 1-2 --once --receive-mode zero-copy
+& $usbip port
+```
+
+**核对结果。** 在 Windows 设备管理器对照本地 VID/PID，确认调试器绑定 WinUSB，串口显示为新增的 COM 口。双设备模式下，两者的 PID 不同、序列号相同。只导入一路时只检查该路。若工具按旧编号筛选，更新筛选条件。
 
 ```text
   Keil / pyOCD          Serial terminal
@@ -202,14 +220,23 @@ $usbip = 'C:/Program Files/USBip/usbip.exe'
 
 **分清三个端口。** 有线 COM 用来安装探针固件。无线 COM 用来收发 STM32 数据。USB/IP 端口号用来管理这一次设备导入。三者分别查看，不能互换。
 
+## Linux 连接
+
+安装 Linux `usbip` 客户端并确认 `vhci_hcd` 已加载。连上探针热点后，先用 `usbip port` 查看已有映射。只导入尚未连接的设备。
+
+- `sudo usbip attach -r 192.168.4.1 -b 1-1` 导入默认复合设备，或双设备模式的调试器。
+- `sudo usbip attach -r 192.168.4.1 -b 1-2` 仅用于双设备模式的串口。
+
+核对 VID/PID 和序列号，选用相应的 `/dev/ttyACM*`。退出时关闭占用该设备的工具，用 `usbip port` 查到本地端口号，替换 `sudo usbip detach -p PORT` 中的 `PORT` 后执行。双设备可以分别分离。
+
 ## 首次验证
 
 **先验证连接，再决定是否改写目标板。** 只想看串口日志时，可以直接做第 2 项。
 
 1. **只读识别。** 在 Keil µVision 或 VS Code 配套的下载工具（如 pyOCD）中选择 CMSIS-DAP 和 SWD，从 100 kHz 开始。关闭自动下载，核实目标型号、连接和调试端口读数。能读到调试端口只证明通信已建立，仍需核实目标型号与容量。
-2. **双向收发。** 打开无线 COM，选择与目标板一致的波特率（探针上电默认 **115200**），使用 **8 位数据、无校验、1 位停止、无流控**。串口工具应置位 **DTR（数据终端就绪）**，固件据此启用转发。等目标程序启动后，发一条它支持的无副作用查询，核对回复，再发下一条。收到启动日志能验证接收方向。要验证发送方向，目标程序还得支持命令应答。
-3. **无线烧录（会改写 STM32）。** 本版实测使用 Keil µVision，测试程序只占 STM32 Flash 的第一页。先核实目标工程、可恢复的备份、擦除范围和下载算法。用 Keil 的 Download 或已配置的 pyOCD 下载流程写入 **STM32 工程生成的程序**。禁止把探针的 `wireless_esp_dap.bin` 写给 STM32。读回比对后启动目标程序，核对版本、心跳或新串口应答。首次用临时程序试验时，再恢复原程序并复核。实际擦除范围取决于目标工程和工具设置。
-4. **正常退出。** 等目标板回复最后一条需要确认的命令，再关闭串口软件和调试会话。确认下方输入的是本次导入的端口号。分离后再查一次，列表中应已没有这台探针。
+2. **双向收发。** 打开无线串口（Windows 的 COM 口或 Linux 的 `/dev/ttyACM*`），选择与目标板一致的波特率（探针上电默认 **115200**），使用 **8 位数据、无校验、1 位停止、无流控**。串口工具应置位 **DTR（数据终端就绪）**，固件据此启用转发。等目标程序启动后，发一条它支持的无副作用查询，核对回复，再发下一条。收到启动日志能验证接收方向。要验证发送方向，目标程序还得支持命令应答。
+3. **无线烧录（会改写 STM32）。** v0.2.0 实测使用 Keil µVision，测试程序只占 STM32 Flash 的第一页。先核实目标工程、可恢复的备份、擦除范围和下载算法。用 Keil 的 Download 或已配置的 pyOCD 下载流程写入 **STM32 工程生成的程序**。禁止把探针的 `wireless_esp_dap.bin` 写给 STM32。读回比对后启动目标程序，核对版本、心跳或新串口应答。首次用临时程序试验时，再恢复原程序并复核。实际擦除范围取决于目标工程和工具设置。
+4. **正常退出。** 等目标板回复最后一条需要确认的命令，再关闭占用待分离设备的工具。双设备模式可以保留另一路。以下是 Windows 命令，请先核对要分离的 USB/IP 端口号。全部退出时，每个已导入的端口分别执行一次，确认列表中已没有这台探针。
 
 ```powershell
 & $usbip port
@@ -221,7 +248,7 @@ if ($importPort -notmatch '^[0-9]+$') { throw '请重新核对 USB/IP 端口号'
 
 ### 在线调整串口波特率
 
-目标板的串口从 115200 改成了 9600？在电脑的串口助手里也改成 9600 就行，探针不用重刷。探针支持 **9600、19200、38400、57600、115200、230400、460800、921600**，重启后恢复到 115200。八档均做了离线测试。本版实板常规收发使用 115200，另在 9600 和 115200 下通过 USB/IP 验证了大块写入和取消。
+目标板的串口从 115200 改成了 9600？在电脑的串口助手里也改成 9600 就行，探针不用重刷。探针支持 **9600、19200、38400、57600、115200、230400、460800、921600**，重启后恢复到 115200。v0.2.0 对八档均做了离线测试，实板常规收发使用 115200，另在 9600 和 115200 下通过 USB/IP 验证了大块写入和取消。
 
 改速前，先暂停两端收发，等发送完成并读完旧数据。探针还在发送时会拒绝改速。切换到不同波特率时，探针会清空接收缓存。目标板的串口配置仍由目标程序决定。
 
@@ -233,9 +260,9 @@ if ($importPort -notmatch '^[0-9]+$') { throw '请重新核对 USB/IP 端口号'
 
 自己写上位机时，可以用 `DAP_ExecuteCommands` 在一包里执行多条命令，也可以用 `DAP_QueueCommands` 先把命令分包排队，再用 `DAP_ExecuteCommands` 触发执行。探针总共能容纳 10 包请求，执行中的命令和未读的应答也会占位。没有其他请求占位时，最多先排 9 包，给触发包留一个位置。中途有命令失败，目标板上已经完成的操作不会回滚。
 
-## 本版实测
+## 历史实测
 
-本次在静止台架上测试，电脑通过 USB 给探针供电，目标板独立供电。两板共地，目标 RX 已上拉，未接复位线。电脑和虚拟机轮流导入同一台探针。
+以下是 **v0.2.0 单复合设备**的记录。静止台架使用带 16 MiB Flash 的 ESP32-S3 和 STM32F103C8T6，电脑通过 USB 给探针供电，目标板独立供电。两板共地，目标 RX 已上拉，未接复位线。电脑和虚拟机轮流导入同一台探针。
 
 | 场景 | 实测结果 |
 |---|---|
@@ -250,15 +277,17 @@ if ($importPort -notmatch '^[0-9]+$') { throw '请重新核对 USB/IP 端口号'
 
 | 现象 | 建议先做什么 |
 |---|---|
-| 构建停在 USB 编号检查 | 确认本地副本存在，两项已填，格式正确，VID 非零。编号来源不明时只做离线检查 |
-| 看到热点，找不到无线 COM | 核对驱动是否安装完成、导入列表是否有该设备，再检查 WinUSB 调试功能和 USB 串口的驱动绑定 |
+| 构建停在 USB 编号检查 | 核对本地副本、模式、编号格式和非零 VID。双设备须填两个不同的非零 PID，复合设备 PID 留空。编号来源不明时只做离线检查 |
+| 看到热点，找不到无线 COM | 检查驱动和 USB 串口绑定。默认模式核对 `1-1`，双设备模式核对 `1-2`。一路已成功时只补导入缺失的一路 |
 | 串口打开了，第一帧无回复 | 核对目标是否在运行、无线 COM、DTR、两端波特率、收发交叉接线及目标 RX 上拉。等目标就绪后重试无副作用的查询 |
 | 改速失败或改速后乱码 | 确认发送已经完成，选择支持的档位，并核对目标端配置。改速前先读完旧数据 |
 | 连发或停读后缺数据 | Windows 下暂停读取后，即使串口工具没有报错，也可能丢字节。请持续读取，重要数据加序号和校验。调试时先逐条发送，核对回复 |
 | Keil 下载报错或意外退出调试 | 先核实目标是否仍停机。下载失败后先读回比对，确认程序完整再启动。保存日志，关闭两个客户端，核对导入端口，必要时分离后重新导入 |
 | 意外断网后连不上 | 暂停写入，核对供电和目标状态。无线恢复后先查 `& $usbip port`，避免重复导入。即使映射自动恢复，也请重新核对设备和目标状态。原 Keil 会话能否续接仍未验证 |
 
-建议在可恢复的开发台架上使用。无线应答偶有长延迟。串口和调试共用一条 TCP 连接，多笔大写入仍可能延迟后续调试请求。若调试应答积压或错位，请停止发命令，关闭客户端，分离后重新导入。VS Code 配合 pyOCD 的下载记录来自早期固件，本版未复测该流程。[详细记录与复测方法](VALIDATION.md)
+**双设备模式下串口异常断开。** 探针检测到连接错误后会丢弃软件队列里尚未送出的数据，已交给 UART 硬件的字节仍可能发出。先核实目标板实际执行情况，避免重复发送写入命令。若热点连接断开，两路旧会话都会失效。恢复网络后分别核对映射，重新打开所需工具。
+
+建议在可恢复的开发台架上使用。默认模式共用一条 TCP 连接，多笔大写入可能延迟后续调试请求。双设备模式每路各用一条 TCP 连接，仍共用 Wi-Fi 和探针资源，无线应答仍可能延迟。若调试应答积压或错位，请停止发命令，关闭客户端，分离后重新导入。VS Code 配合 pyOCD 的下载记录来自早期固件，本版未复测该流程。[详细记录与复测方法](VALIDATION.md)
 
 ## 致谢
 
