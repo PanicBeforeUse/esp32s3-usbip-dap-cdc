@@ -31,6 +31,13 @@
 #define unlikely(x)    __builtin_expect(!!(x), 0)
 #endif
 
+#ifdef CONFIG_AIDB_DUAL_USB
+#include "main/usbip_sessions.h"
+#include "components/USBIP/usb_dual.h"
+#if !USB_NATIVE_CDC || USE_KCP || USE_TCP_NETCONN
+#error Dual USB requires WinUSB high-speed and BSD sockets
+#endif
+#else
 static const char exported_busid[USBIP_BUSID_SIZE] = "1-1";
 
 // attach helper function
@@ -41,9 +48,12 @@ static void send_stage1_header(uint16_t command, uint32_t status);
 static void send_device_list();
 static void send_device_info();
 static void send_interface_info();
+#endif
 
 // emulate helper function
+#ifndef CONFIG_AIDB_DUAL_USB
 static void pack(void *data, int size);
+#endif
 static void unpack(void *data, int size);
 
 #if !USB_NATIVE_CDC
@@ -53,7 +63,11 @@ static void send_stage2_unlink(usbip_stage2_header *req_header);
 #endif
 
 int usbip_network_send(int s, const void *dataptr, size_t size, int flags) {
-#if (USE_KCP == 1)
+#ifdef CONFIG_AIDB_DUAL_USB
+    // elaphureLink borrows the DAP session only.
+    return s >= 0 && s == usbip_session_fd(false) &&
+           usbip_session_send(false, dataptr, size) ? (int)size : -1;
+#elif (USE_KCP == 1)
     return kcp_network_send(dataptr, size);
 #elif (USE_TCP_NETCONN == 1)
     return tcp_netconn_send(dataptr, size);
@@ -70,16 +84,40 @@ int usbip_network_send(int s, const void *dataptr, size_t size, int flags) {
 #endif
 }
 
-// Stage 1 and the legacy control callbacks return void. Latch their
-// first write failure until the single socket worker exits this import.
+// In dual mode only the DAP worker uses these legacy void callbacks.
 static bool control_send_failed;
 
 static void send_control_bytes(const void *data, size_t size)
 {
+#ifdef CONFIG_AIDB_DUAL_USB
+    if (!control_send_failed && !usbip_session_send(false, data, size))
+#else
     if (!control_send_failed && usbip_network_send(kSock, data, size, 0) < 0)
+#endif
         control_send_failed = true;
 }
 
+#ifdef CONFIG_AIDB_DUAL_USB
+// Only the sequence number is echoed. The remaining request fields and
+// padding must not leak into the completion, including on the fast path.
+static void init_completion(usbip_stage2_header *h, uint32_t seqnum)
+{
+    *h = (usbip_stage2_header){0};
+    h->base.command = htonl(USBIP_STAGE2_RSP_SUBMIT);
+    h->base.seqnum = seqnum;
+    h->u.ret_submit.number_of_packets = htonl(UINT32_MAX);
+}
+
+bool usb_dual_reply(bool serial, uint32_t seqnum, int32_t status, const void *data, uint32_t length)
+{
+    usbip_stage2_header response;
+    init_completion(&response, seqnum);
+    response.u.ret_submit.status = htonl(status);
+    response.u.ret_submit.data_length = htonl(length);
+    return usbip_session_send(serial, &response, sizeof(response)) &&
+           (!data || !length || usbip_session_send(serial, data, length));
+}
+#else
 static int attach(uint8_t *buffer, uint32_t length)
 {
     int command = read_stage1_command(buffer, length);
@@ -217,6 +255,7 @@ static void send_interface_info()
     };
     send_control_bytes(interfaces, sizeof(interfaces));
 }
+#endif
 
 #if USB_NATIVE_CDC
 // One socket task owns these reads. A paired read reserves its command
@@ -284,31 +323,99 @@ static bool service_dap_reads(unsigned *outstanding)
     }
     return true;
 }
+
+// Never sample or drain the other worker's queues, even on a partial frame.
+static bool service_stream(bool serial, unsigned *outstanding)
+{
+#ifdef CONFIG_AIDB_DUAL_USB
+    return !usbip_session_lost(serial) &&
+           (serial ? usbip_cdc_service() : service_dap_reads(outstanding));
+#else
+    return !tcp_peer_lost() && service_dap_reads(outstanding) && usbip_cdc_service();
+#endif
+}
 #endif
 
-static int recv_urb(uint8_t *bytes, size_t length, unsigned *outstanding)
+#ifdef CONFIG_AIDB_DUAL_USB
+static bool matches_device(bool serial, const usbip_stage2_header *header)
+{
+    if (ntohl(header->base.devid) != (serial ? 0x10002U : 0x10001U))
+        return false;
+    if (ntohl(header->base.command) != USBIP_STAGE2_REQ_SUBMIT)
+        return ntohl(header->base.command) == USBIP_STAGE2_REQ_UNLINK;
+
+    // Neither role exposes isochronous endpoints. The Linux and Windows
+    // clients use 0 and -1 respectively for a request with no ISO descriptors.
+    uint32_t packets = ntohl(header->u.cmd_submit.number_of_packets);
+    return (packets == 0 || packets == UINT32_MAX) &&
+           ntohl(header->u.cmd_submit.data_length) <= INT32_MAX;
+}
+
+// EP1/EP2 stay on the original DAP path. Reject all cross-device endpoints
+// after consuming the request body, without touching the other worker.
+static bool submit_auxiliary(bool serial, usbip_stage2_header *header,
+                             const uint8_t *payload, bool oversized,
+                             bool *dap_configured, bool dap_pending)
+{
+    uint32_t ep = ntohl(header->base.ep);
+    if (ep == 0)
+        return usb_dual_control(serial, header, payload, dap_configured, dap_pending);
+    if (serial && (ep == USB_CDC_DATA_EP || ep == USB_CDC_NOTIFY_EP))
+        return usbip_cdc_submit(header, oversized);
+    return usb_dual_reply(serial, header->base.seqnum, -32, NULL, 0); // EPIPE
+}
+
+static bool unlink_device(bool serial, const usbip_stage2_header *header)
+{
+    if (serial)
+        return usbip_cdc_unlink(header, false);
+
+    usbip_stage2_header response = {0};
+    response.base.command = htonl(USBIP_STAGE2_RSP_UNLINK);
+    response.base.seqnum = header->base.seqnum;
+    if (cancel_dap_read(header->u.cmd_unlink.seqnum))
+        response.u.ret_unlink.status = htonl(-104); // ECONNRESET
+    return usbip_session_send(false, &response, sizeof(response));
+}
+#endif
+
+static int recv_urb(uint8_t *bytes, size_t length, unsigned *outstanding, bool serial)
 {
 #if USB_NATIVE_CDC
+#ifdef CONFIG_AIDB_DUAL_USB
+    int fd = usbip_session_fd(serial);
+    while (serial ? usbip_cdc_needs_service() : dap_read_count) {
+#else
+    int fd = kSock;
     while (usbip_cdc_needs_service() || dap_read_count) {
-        if (tcp_peer_lost() || !service_dap_reads(outstanding) || !usbip_cdc_service()) {
+#endif
+        if (!service_stream(serial, outstanding)) {
             errno = EIO;
             return -1;
         }
         fd_set ready;
         FD_ZERO(&ready);
-        FD_SET(kSock, &ready);
+        FD_SET(fd, &ready);
         struct timeval timeout = {.tv_usec = 2000};
-        int result = select(kSock + 1, &ready, NULL, NULL, &timeout);
+        int result = select(fd + 1, &ready, NULL, NULL, &timeout);
         if (result < 0)
             return -1;
         if (result > 0)
             break;
     }
 #endif
+#ifdef CONFIG_AIDB_DUAL_USB
+    return usbip_session_recv(serial, bytes, length);
+#else
     return tcp_peer_recv(kSock, bytes, length, 0);
+#endif
 }
 
-static int usbip_urb_process(uint8_t *base, uint32_t length)
+static int usbip_urb_process(
+#ifdef CONFIG_AIDB_DUAL_USB
+    bool serial,
+#endif
+    uint8_t *base, uint32_t length)
 {
     usbip_stage2_header *header = (usbip_stage2_header *)base;
     uint8_t *data;
@@ -317,22 +424,32 @@ static int usbip_urb_process(uint8_t *base, uint32_t length)
     bool may_has_data;
     int sz, ret;
     unsigned dap_req_num = 0;
+#ifndef CONFIG_AIDB_DUAL_USB
+    const bool serial = false; // original composite or DAP-only transport
+#endif
 #if USB_NATIVE_CDC
+#ifdef CONFIG_AIDB_DUAL_USB
+    bool dap_configured = false;
+    const bool has_cdc = serial;
+#else
+    const bool has_cdc = true;
+#endif
     unsigned queued = 0;
-    dap_reserved = dap_read_count = 0;
+    if (!serial)
+        dap_reserved = dap_read_count = 0;
 #endif
     if (length <= sizeof(*header))
         return -1;
     uint32_t payload_capacity = length - sizeof(*header);
 
     while (1) {
-        if (control_send_failed)
+        if (!serial && control_send_failed)
             return -1;
         // header
         data = base;
-        sz = 48; // for USBIP_CMD_SUBMIT/USBIP_CMD_UNLINK
+        sz = sizeof(*header);
         do {
-            ret = recv_urb(data, sz, &dap_req_num);
+            ret = recv_urb(data, sz, &dap_req_num, serial);
             if (ret <= 0)
                 goto out;
             sz -= ret;
@@ -342,6 +459,10 @@ static int usbip_urb_process(uint8_t *base, uint32_t length)
         command = ntohl(header->base.command);
         dir = ntohl(header->base.direction);
         ep = ntohl(header->base.ep);
+#ifdef CONFIG_AIDB_DUAL_USB
+        if (!matches_device(serial, header))
+            return -1;
+#endif
         if (command == USBIP_STAGE2_REQ_SUBMIT && dir > USBIP_DIR_IN)
             return -1;
         may_has_data = (command == USBIP_STAGE2_REQ_SUBMIT && dir == USBIP_DIR_OUT);
@@ -350,13 +471,13 @@ static int usbip_urb_process(uint8_t *base, uint32_t length)
             return -1;
         bool oversized = remaining > payload_capacity;
 #if USB_NATIVE_CDC
-        bool writing = ep == USB_CDC_DATA_EP && remaining && usbip_cdc_port_open() &&
+        bool writing = has_cdc && ep == USB_CDC_DATA_EP && remaining && usbip_cdc_port_open() &&
                        remaining <= USBIP_CDC_MAX_WRITE;
         if (writing) {
             // Never reject a valid bulk OUT for transient pressure. At the
             // admission limit leave its body in TCP and service existing work.
             while (!usbip_cdc_can_write(remaining)) {
-                if (tcp_peer_lost() || !service_dap_reads(&dap_req_num) || !usbip_cdc_service())
+                if (!service_stream(serial, &dap_req_num))
                     return -1;
                 vTaskDelay(1);
             }
@@ -378,7 +499,7 @@ static int usbip_urb_process(uint8_t *base, uint32_t length)
             if (writing)
                 data = usbip_cdc_write_span(ntohl(header->u.cmd_submit.data_length) - remaining, &chunk);
 #endif
-            ret = recv_urb(data, chunk, &dap_req_num);
+            ret = recv_urb(data, chunk, &dap_req_num, serial);
             if (ret <= 0)
                 goto out;
             remaining -= ret;
@@ -389,8 +510,17 @@ static int usbip_urb_process(uint8_t *base, uint32_t length)
 
         if (likely(command == USBIP_STAGE2_REQ_SUBMIT)) {
 #if USB_NATIVE_CDC
-            // The ACM and debug interfaces share one USB configuration.
-            if ((ep == 1 || ep == 2) && !usbip_cdc_configured()) {
+#ifdef CONFIG_AIDB_DUAL_USB
+            if (serial || (ep != 1 && ep != 2)) {
+                if (!submit_auxiliary(serial, header, base + sizeof(*header), oversized,
+                                      &dap_configured, dap_req_num > 0))
+                    return -1;
+                continue;
+            }
+#else
+            bool dap_configured = usbip_cdc_configured();
+#endif
+            if ((ep == 1 || ep == 2) && !dap_configured) {
                 unpack(base, sizeof(*header));
                 send_stage2_submit(header, -32, 0); // EPIPE
                 continue;
@@ -414,8 +544,7 @@ static int usbip_urb_process(uint8_t *base, uint32_t length)
             }
             if (likely(ep == 1 && dir == USBIP_DIR_IN)) {
 #if USB_NATIVE_CDC
-                // Give short commands one scheduler tick. Continue servicing
-                // the socket even with DTR low: the host may open CDC next.
+                // Give short commands one tick, then keep reading the socket.
                 int result = fast_reply(base, 1, dap_req_num);
                 if (result < 0) {
                     defer_dap_read(header, true);
@@ -485,6 +614,7 @@ static int usbip_urb_process(uint8_t *base, uint32_t length)
                 dap_req_num++;
                 if (!handle_dap_data_request(header, length, publish))
                     return -1;
+#ifndef CONFIG_AIDB_DUAL_USB
 #if USB_NATIVE_CDC
             } else if (ep == USB_CDC_DATA_EP || ep == USB_CDC_NOTIFY_EP) {
                 if (!usbip_cdc_submit(header, oversized))
@@ -507,6 +637,7 @@ static int usbip_urb_process(uint8_t *base, uint32_t length)
 #endif
                 unpack(base, sizeof(usbip_stage2_header));
                 handleUSBControlRequest(header);
+#endif
             } else {
                 // The WinUSB descriptor exposes 0x82 but no SWO samples.
                 // The regular completion helper expects host-order fields.
@@ -522,7 +653,10 @@ static int usbip_urb_process(uint8_t *base, uint32_t length)
             if (unlink_count == 0 || unlink_count % 100 == 0)
                 os_printf("unlink\r\n");
             unlink_count++;
-#if USB_NATIVE_CDC
+#ifdef CONFIG_AIDB_DUAL_USB
+            if (!unlink_device(serial, header))
+                return -1;
+#elif USB_NATIVE_CDC
             bool cancelled = cancel_dap_read(header->u.cmd_unlink.seqnum);
             if (!usbip_cdc_unlink(header, cancelled))
                 return -1;
@@ -542,6 +676,24 @@ out:
     return ret;
 }
 
+#ifdef CONFIG_AIDB_DUAL_USB
+static _Alignas(uint32_t) uint8_t dap_rx[sizeof(usbip_stage2_header) + USBIP_CDC_BUFFER_SIZE];
+
+uint8_t *usbip_dap_buffer(void)
+{
+    return dap_rx;
+}
+
+void usbip_run_device(bool serial)
+{
+    static _Alignas(uint32_t) uint8_t cdc_rx[sizeof(dap_rx)];
+    if (serial)
+        usbip_cdc_reset();
+    else
+        control_send_failed = false;
+    usbip_urb_process(serial, serial ? cdc_rx : dap_rx, sizeof(dap_rx));
+}
+#else
 int usbip_worker(uint8_t *base, uint32_t length, enum usbip_server_state_t *state)
 {
     control_send_failed = false;
@@ -604,7 +756,9 @@ int usbip_worker(uint8_t *base, uint32_t length, enum usbip_server_state_t *stat
 
     return 0;
 }
+#endif
 
+#ifndef CONFIG_AIDB_DUAL_USB
 /**
  * @brief Pack the following packets(Offset 0x00 - 0x28):
  *       - cmd_submit
@@ -628,6 +782,7 @@ static void pack(void *data, int size)
         ptr[i] = htonl(ptr[i]);
     }
 }
+#endif
 
 /**
  * @brief Unack the following packets(Offset 0x00 - 0x28):
@@ -654,7 +809,12 @@ static void unpack(void *data, int size)
 
 void send_stage2_submit(usbip_stage2_header *req_header, int32_t status, int32_t data_length)
 {
-
+#ifdef CONFIG_AIDB_DUAL_USB
+    // The slow path has already unpacked the request into host order.
+    init_completion(req_header, htonl(req_header->base.seqnum));
+    req_header->u.ret_submit.status = htonl(status);
+    req_header->u.ret_submit.data_length = htonl(data_length);
+#else
     req_header->base.command = USBIP_STAGE2_RSP_SUBMIT;
     req_header->base.direction = !(req_header->base.direction);
 
@@ -664,6 +824,7 @@ void send_stage2_submit(usbip_stage2_header *req_header, int32_t status, int32_t
     req_header->u.ret_submit.data_length = data_length;
     // already unpacked
     pack(req_header, sizeof(usbip_stage2_header));
+#endif
     send_control_bytes(req_header, sizeof(*req_header));
 }
 
@@ -683,10 +844,14 @@ bool send_stage2_submit_data_fast(usbip_stage2_header *req_header, const void *c
     uint8_t * send_buf = (uint8_t *)req_header;
     const uint32_t capacity = ntohl(req_header->u.cmd_submit.data_length);
 
+#ifdef CONFIG_AIDB_DUAL_USB
+    init_completion(req_header, req_header->base.seqnum);
+#else
     req_header->base.command = PP_HTONL(USBIP_STAGE2_RSP_SUBMIT);
     req_header->base.direction = htonl(!(req_header->base.direction));
 
     memset(&(req_header->u.ret_submit), 0, sizeof(usbip_stage2_header_ret_submit));
+#endif
     if (data && (capacity > INT32_MAX || (uint32_t)data_length > capacity ||
                  (uint32_t)data_length > DAP_PACKET_SIZE)) {
         // One read completes one DAP reply. Never spill into the next read.
@@ -701,7 +866,11 @@ bool send_stage2_submit_data_fast(usbip_stage2_header *req_header, const void *c
         memcpy(&send_buf[send_length], data, data_length);
         send_length += data_length;
     }
+#ifdef CONFIG_AIDB_DUAL_USB
+    return usbip_session_send(false, send_buf, send_length);
+#else
     return usbip_network_send(kSock, send_buf, send_length, 0) >= 0;
+#endif
 }
 
 

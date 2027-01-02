@@ -2,6 +2,9 @@
 #define __USB_DESCRIPTOR_H__
 
 #include <stdint.h>
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 #include <probe_usb_ids.h>
 
 #include "main/dap_configuration.h"
@@ -12,9 +15,16 @@
 #define USB_DEVICE_CLASS 0xef
 #define USB_DEVICE_SUBCLASS 0x02
 #define USB_DEVICE_PROTOCOL 0x01
+#ifdef CONFIG_AIDB_DUAL_USB
+// These indices belong to the standalone ACM device. DAP has its own IF0.
+#define USB_INTERFACE_COUNT 2
+#define USB_CDC_CONTROL_IF 0
+#define USB_CDC_DATA_IF 1
+#else
 #define USB_INTERFACE_COUNT 3
 #define USB_CDC_CONTROL_IF 1
 #define USB_CDC_DATA_IF 2
+#endif
 #define USB_CDC_CONTROL_CLASS 0x02
 #define USB_CDC_CONTROL_SUBCLASS 0x02
 #define USB_CDC_CONTROL_PROTOCOL 0x01

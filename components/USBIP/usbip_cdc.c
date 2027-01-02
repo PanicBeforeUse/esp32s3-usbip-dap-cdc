@@ -8,6 +8,10 @@
 #include "main/timer.h"
 #include "main/usbip_server.h"
 #include "components/USBIP/usbip_uart.h"
+#ifdef CONFIG_AIDB_DUAL_USB
+#include "main/usbip_sessions.h"
+#include "components/USBIP/usb_dual.h"
+#endif
 
 enum {
     CDC_SET_LINE_CODING = 0x20,
@@ -120,6 +124,9 @@ void usbip_cdc_reset(void)
 
 static bool send_all(const void *message, size_t length)
 {
+#ifdef CONFIG_AIDB_DUAL_USB
+    return usbip_session_send(true, message, length);
+#else
     const uint8_t *bytes = message;
     while (length != 0) {
         int sent = usbip_network_send(kSock, bytes, length, 0);
@@ -129,10 +136,14 @@ static bool send_all(const void *message, size_t length)
         length -= sent;
     }
     return true;
+#endif
 }
 
 static bool reply(uint32_t seqnum, int32_t status, const void *payload, uint32_t length)
 {
+#ifdef CONFIG_AIDB_DUAL_USB
+    return usb_dual_reply(true, seqnum, status, payload, length);
+#else
     usbip_stage2_header response = {0};
     response.base.command = htonl(USBIP_STAGE2_RSP_SUBMIT);
     response.base.seqnum = seqnum;
@@ -140,6 +151,7 @@ static bool reply(uint32_t seqnum, int32_t status, const void *payload, uint32_t
     response.u.ret_submit.data_length = htonl(length);
     response.u.ret_submit.number_of_packets = htonl(UINT32_MAX);
     return send_all(&response, sizeof(response)) && (!payload || send_all(payload, length));
+#endif
 }
 
 static struct pending_read remove_read(struct read_queue *queue, size_t index)

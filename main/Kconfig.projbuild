@@ -1,4 +1,13 @@
 menu "wireless dap config"
     config USE_WEBSOCKET_DAP
         bool "Enable the websocket dap feature"
+
+    config AIDB_DUAL_USB
+        bool "Export DAP and CDC as independent USB/IP devices"
+        depends on IDF_TARGET_ESP32S3
+        default n
+        help
+            Use separate TCP connections on the same listener. Set the vendor
+            ID and two distinct product IDs in usb_ids.local.cmake.
+            Leave the composite product ID blank in this mode.
 endmenu

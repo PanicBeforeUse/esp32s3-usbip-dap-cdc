@@ -14,6 +14,9 @@
 #include "main/os_printf.h"
 #include "main/DAP_handle.h"
 #include "main/tcp_server.h"
+#ifdef CONFIG_AIDB_DUAL_USB
+#include "main/usbip_sessions.h"
+#endif
 #include "main/tcp_netconn.h"
 #include "main/kcp_server.h"
 #include "main/uart_bridge.h"
@@ -83,8 +86,13 @@ void mdns_setup() {
 static void usbip_server_task(void *arg)
 {
     // Allocate DAP resources only once the TCP task exists, before listening.
+#ifdef CONFIG_AIDB_DUAL_USB
+    if (!usbip_sessions_start(DAP_TASK_AFFINITY)) {
+        os_printf("Dual USB/IP startup failed; server disabled.\r\n");
+#else
     if (!dap_start(DAP_TASK_AFFINITY)) {
         os_printf("DAP startup failed; USB/IP server disabled.\r\n");
+#endif
         vTaskDelete(NULL);
         return;
     }

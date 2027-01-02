@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * Modified for the ESP32-S3 USB/IP preview: SWJ pin handling and shared packet limits.
+ * Updated DAP identification for separate DAP and CDC devices.
  *
  * Licensed under the Apache License, Version 2.0 (the License); you may
  * not use this file except in compliance with the License.
@@ -50,6 +51,9 @@
 
 #include "main/dap_configuration.h"
 #include "main/wifi_configuration.h"
+#ifdef CONFIG_AIDB_DUAL_USB
+#include "components/USBIP/usb_dual.h"
+#endif
 #include "main/timer.h"
 
 #include "components/DAP/include/cmsis_compiler.h"
@@ -228,11 +232,16 @@ static const char TargetBoardName    [] = TARGET_BOARD_NAME;
  */
 __STATIC_INLINE uint8_t DAP_GetVendorString(char *str)
 {
+#ifdef CONFIG_AIDB_DUAL_USB
+  memcpy(str, AIDB_USB_MANUFACTURER, sizeof(AIDB_USB_MANUFACTURER));
+  return sizeof(AIDB_USB_MANUFACTURER);
+#else
   // In fact, Keil can get the corresponding information through USB
   // without filling in this information.
   // (void)str;
   strcpy(str, "windowsair");
   return (sizeof("windowsair"));
+#endif
 }
 
 /**
@@ -243,9 +252,14 @@ __STATIC_INLINE uint8_t DAP_GetVendorString(char *str)
  */
 __STATIC_INLINE uint8_t DAP_GetProductString(char *str)
 {
+#ifdef CONFIG_AIDB_DUAL_USB
+  memcpy(str, AIDB_DAP_PRODUCT, sizeof(AIDB_DAP_PRODUCT));
+  return sizeof(AIDB_DAP_PRODUCT);
+#else
   //(void)str;
   strcpy(str, "CMSIS-DAP v2");
   return (sizeof("CMSIS-DAP v2"));
+#endif
 }
 
 /**
@@ -256,8 +270,15 @@ __STATIC_INLINE uint8_t DAP_GetProductString(char *str)
  */
 __STATIC_INLINE uint8_t DAP_GetSerNumString(char *str)
 {
+#ifdef CONFIG_AIDB_DUAL_USB
+  const char *serial = usb_dual_serial();
+  size_t size = strlen(serial) + 1;
+  memcpy(str, serial, size);
+  return (uint8_t)size;
+#else
   strcpy(str, "1234");
   return (sizeof("1234"));
+#endif
 }
 
 /**

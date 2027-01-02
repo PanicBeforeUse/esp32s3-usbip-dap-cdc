@@ -1,4 +1,11 @@
 #pragma once
-// One identity shared by the USB device descriptor and USB/IP export records.
+// USB device descriptors and USB/IP exports share these local settings.
 #define USBD0_DEV_DESC_IDVENDOR  @PROBE_USB_VID@
+#ifdef CONFIG_AIDB_DUAL_USB
+#define CONFIG_AIDB_DAP_PID @PROBE_USB_DAP_PID@
+#define CONFIG_AIDB_CDC_PID @PROBE_USB_CDC_PID@
+// usb_descriptor.c still compiles the legacy table. Only role descriptors are exported.
+#define USBD0_DEV_DESC_IDPRODUCT CONFIG_AIDB_DAP_PID
+#else
 #define USBD0_DEV_DESC_IDPRODUCT @PROBE_USB_PID@
+#endif

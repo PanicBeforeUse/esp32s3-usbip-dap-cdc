@@ -1,6 +1,7 @@
 #include "components/elaphureLink/elaphureLink_protocol.h"
 
 #include "main/DAP_handle.h"
+#include "main/dap_transport.h"
 
 #include "lwip/err.h"
 #include "lwip/sockets.h"
@@ -74,7 +75,7 @@ static inline int recv_all(int fd, uint8_t *buf, size_t size, int flag)
         return 0;
 
     do {
-        ret = recv(fd, buf, size, flag);
+        ret = dap_peer_recv(fd, buf, size, flag);
         if (ret <= 0)
             return ret;
 
@@ -111,7 +112,7 @@ static int el_vendor_command_pre_process(uint8_t *base, int recved_len)
 
     memmove(base, base + offset, remain_len);
     if (remain_len < 4) {
-        ret = recv(kSock, base + remain_len, 4 - remain_len, 0);
+        ret = dap_peer_recv(kSock, base + remain_len, 4 - remain_len, 0);
         if (ret <= 0)
             return ret;
         offset = 4;
@@ -124,7 +125,7 @@ static int el_vendor_command_pre_process(uint8_t *base, int recved_len)
     payload = (uint16_t *)(base + 2);
     payload_len = ntohs(*payload);
     if (payload_len - remain_len > 0) {
-        ret = recv(kSock, base + offset, payload_len - remain_len, 0);
+        ret = dap_peer_recv(kSock, base + offset, payload_len - remain_len, 0);
         if (ret <= 0)
             return ret;
     }
@@ -146,7 +147,7 @@ int el_dap_work(uint8_t* base, size_t len)
     data = base + 4;
     sz = 8;
     do {
-        ret = recv(kSock, data, sz, 0);
+        ret = dap_peer_recv(kSock, data, sz, 0);
         if (ret <= 0)
             return ret;
         sz -= ret;
@@ -162,7 +163,7 @@ int el_dap_work(uint8_t* base, size_t len)
         return -1;
     // data process
     while(1) {
-        ret = recv(kSock, base, len, 0);
+        ret = dap_peer_recv(kSock, base, len, 0);
         if (ret <= 0)
             return ret;
 

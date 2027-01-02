@@ -15,7 +15,14 @@
 
 #include "components/USBIP/usb_descriptor.h"
 
-#define kLengthOfMsOS20 (USB_NATIVE_CDC ? 0xB2 : 0xA2)
+// The separate DAP device binds WinUSB at device level. Only the legacy
+// composite device needs configuration and function subset headers.
+#if USB_NATIVE_CDC && !defined(CONFIG_AIDB_DUAL_USB)
+#define MSOS_COMPOSITE 1
+#else
+#define MSOS_COMPOSITE 0
+#endif
+#define kLengthOfMsOS20 (MSOS_COMPOSITE ? 0xB2 : 0xA2)
 
 #if (USE_USB_3_0 == 1)
 #define kLengthOfBos 0x32

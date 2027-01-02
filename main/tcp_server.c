@@ -14,6 +14,9 @@
 
 #include "main/wifi_configuration.h"
 #include "main/tcp_server.h"
+#ifdef CONFIG_AIDB_DUAL_USB
+#include "main/usbip_sessions.h"
+#endif
 #include "main/usbip_server.h"
 #include "main/websocket_server.h"
 #include "main/DAP_handle.h"
@@ -50,6 +53,7 @@ bool tcp_peer_lost(void)
     return peer_generation != wifi_disconnect_count();
 }
 
+#ifndef CONFIG_AIDB_DUAL_USB
 // Poll only for a change of association. No application traffic is required
 // to keep a healthy session alive, including while the target is halted.
 static bool wait_for_peer(int fd, bool writing)
@@ -90,9 +94,14 @@ int tcp_peer_send(int fd, const void *data, size_t length, int flags)
     return -1;
 }
 #endif
+#endif
 
 void tcp_server_task(void *pvParameters)
 {
+    char addr_str[128];
+    int addr_family;
+    int ip_protocol;
+#ifndef CONFIG_AIDB_DUAL_USB
 #if USB_NATIVE_CDC
     // A CDC URB may hold several USB packets; keep it off the task stack.
     static _Alignas(uint32_t) uint8_t tcp_rx_buffer[sizeof(usbip_stage2_header) + USBIP_CDC_BUFFER_SIZE];
@@ -100,13 +109,11 @@ void tcp_server_task(void *pvParameters)
 #else
     uint8_t tcp_rx_buffer[1500] = {0};
 #endif
-    char addr_str[128];
     enum usbip_server_state_t usbip_state = WAIT_DEVLIST;
     uint8_t *data;
-    int addr_family;
-    int ip_protocol;
     int header;
     int ret, sz;
+#endif
 
     int on = 1;
     while (1)
@@ -159,8 +166,14 @@ void tcp_server_task(void *pvParameters)
 
 #ifdef AIDB_SINGLE_STA_AP
         peer_generation = wifi_disconnect_count();
+#elif defined(CONFIG_AIDB_DUAL_USB)
+        const unsigned peer_generation = 0;
 #endif
+#ifdef CONFIG_AIDB_DUAL_USB
+        err = listen(listen_sock, 2);
+#else
         err = listen(listen_sock, 1);
+#endif
         if (err != 0)
         {
             os_printf("Error occured during listen: errno %d\r\n", errno);
@@ -176,8 +189,8 @@ void tcp_server_task(void *pvParameters)
         while (!tcp_peer_lost())
         {
             uint32_t addrLen = sizeof(sourceAddr);
-            kSock = accept(listen_sock, (struct sockaddr *)&sourceAddr, &addrLen);
-            if (kSock < 0)
+            int client = accept(listen_sock, (struct sockaddr *)&sourceAddr, &addrLen);
+            if (client < 0)
             {
 #ifdef AIDB_SINGLE_STA_AP
                 if (errno == EWOULDBLOCK)
@@ -191,27 +204,33 @@ void tcp_server_task(void *pvParameters)
                 goto restart_listener;
             }
             if (tcp_peer_lost()) {
-                close(kSock);
-                kSock = -1;
+                close(client);
                 break;
             }
+#ifndef CONFIG_AIDB_DUAL_USB
             if (!dap_session_ready()) {
-                close(kSock);
-                kSock = -1;
+                close(client);
                 continue;
             }
-            setsockopt(kSock, SOL_SOCKET, SO_KEEPALIVE, (void *)&on, sizeof(on));
-            setsockopt(kSock, IPPROTO_TCP, TCP_NODELAY, (void *)&on, sizeof(on));
+#endif
+            setsockopt(client, SOL_SOCKET, SO_KEEPALIVE, (void *)&on, sizeof(on));
+            setsockopt(client, IPPROTO_TCP, TCP_NODELAY, (void *)&on, sizeof(on));
 #ifdef AIDB_SINGLE_STA_AP
             // Also detect a lost TCP peer while the station remains associated.
             int idle = 10, interval = 3, count = 3;
-            if (setsockopt(kSock, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle)) ||
-                setsockopt(kSock, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval)) ||
-                setsockopt(kSock, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count)))
-                goto cleanup;
+            if (setsockopt(client, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle)) ||
+                setsockopt(client, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval)) ||
+                setsockopt(client, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count))) {
+                close(client);
+                continue;
+            }
 #endif
             os_printf("Socket accepted\r\n");
 
+#ifdef CONFIG_AIDB_DUAL_USB
+            usbip_sessions_accept(client, peer_generation);
+#else
+            kSock = client;
             // Read header
             sz = 4;
             data = &tcp_rx_buffer[0];
@@ -253,6 +272,7 @@ cleanup:
                 el_process_buffer_free();
                 dap_end_session();
             }
+#endif
         }
         // A normal handover must drain the previous accept queue immediately.
         close(listen_sock);

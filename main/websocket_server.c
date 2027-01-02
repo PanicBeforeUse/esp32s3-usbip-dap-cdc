@@ -48,6 +48,7 @@
 #include <lwip/netdb.h>
 
 #include "sdkconfig.h"
+#include "main/dap_transport.h"
 
 static const char *CO_TAG = "corsacOTA";
 
@@ -347,7 +348,7 @@ static co_err_t co_websocket_send_frame(void *frame_buffer, size_t payload_len, 
 
     // no mask
 
-    send(global_cb->websocket->fd, frame_buffer, sz, 0);
+    dap_peer_send(global_cb->websocket->fd, frame_buffer, sz, 0);
 
     return CO_OK;
 }
@@ -425,7 +426,7 @@ static void co_websocket_process_ping(co_cb_t *cb, co_socket_cb_t *scb) {
 
     scb->buf[0] = WS_FIN | WS_OPCODE_PONG;
 
-    send(scb->fd, scb->buf, len, 0);
+    dap_peer_send(scb->fd, scb->buf, len, 0);
 }
 
 // close handshake
@@ -440,7 +441,7 @@ static void co_websocket_process_close(co_cb_t *cb, co_socket_cb_t *scb) {
     *p++ = 0x03;
     *p = 0xe8;
 
-    send(scb->fd, buf, 4, 0);
+    dap_peer_send(scb->fd, buf, 4, 0);
 }
 
 static inline CO_INLINE uint32_t co_rotr32(uint32_t n, unsigned int c) {
@@ -658,7 +659,7 @@ static esp_err_t co_websocket_process(co_cb_t *cb, co_socket_cb_t *scb) {
     fd = scb->fd;
     offset = scb->remaining_len;
 
-    ret = recv(fd, scb->buf + offset, CONFIG_CO_SOCKET_BUFFER_SIZE - offset, 0);
+    ret = dap_peer_recv(fd, scb->buf + offset, CONFIG_CO_SOCKET_BUFFER_SIZE - offset, 0);
     if (ret <= 0) {
         return ESP_FAIL;
     }
@@ -751,7 +752,7 @@ static const char *co_http_header_find_field_value(const char *header_start, con
 
 static void co_http_error_400_response(co_cb_t *cb, co_socket_cb_t *scb) {
     const char *error = "HTTP/1.1 400 Bad Request\r\n\r\n";
-    send(scb->fd, error, strlen(error), 0);
+    dap_peer_send(scb->fd, error, strlen(error), 0);
 }
 
 #define WS_GUID "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -810,7 +811,7 @@ static esp_err_t co_websocket_handshake_send_key(int fd, const char *client_key)
              accept_key);
 
     res_header_length = strlen(res_header);
-    send(fd, res_header, res_header_length, 0);
+    dap_peer_send(fd, res_header, res_header_length, 0);
 
     return ESP_OK;
 }
@@ -823,7 +824,7 @@ static esp_err_t co_websocket_handshake_process(co_cb_t *cb, co_socket_cb_t *scb
     int offset = scb->remaining_len;
     int fd = scb->fd;
 
-    int ret = recv(fd, scb->buf + offset, CONFIG_CO_SOCKET_BUFFER_SIZE - offset, 0);
+    int ret = dap_peer_recv(fd, scb->buf + offset, CONFIG_CO_SOCKET_BUFFER_SIZE - offset, 0);
     if (ret <= 0) {
         co_http_error_400_response(cb, scb);
         return ESP_FAIL;

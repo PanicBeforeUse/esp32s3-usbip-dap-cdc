@@ -29,7 +29,7 @@ const uint8_t msOs20DescriptorSetHeader[kLengthOfMsOS20] =
     0x00, 0x00, 0x03, 0x06,  // dwWindowsVersion: Windows 8.1 (NTDDI_WINBLUE)
     USBShort(kLengthOfMsOS20),  // wTotalLength
 
-#if USB_NATIVE_CDC
+#if MSOS_COMPOSITE
     // Scope WinUSB and the existing GUID to DAP (interface zero).
     USBShort(8), USBShort(MS_OS_20_SUBSET_HEADER_CONFIGURATION), 0, 0,
     USBShort(kLengthOfMsOS20 - 10),
