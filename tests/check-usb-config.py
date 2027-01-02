@@ -1,10 +1,52 @@
 """Check the VID/PID guard in isolation using CMake on PATH. No IDF or board."""
 from pathlib import Path
+import os
+import runpy
 import shutil
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def check_reconfigure(cmake, steps):
+    """Keep a real CMake cache and the same output path through each mode switch."""
+    generator = []
+    if os.name == "nt" and not shutil.which("nmake"):
+        if shutil.which("ninja"):
+            generator = ["-G", "Ninja"]
+        else:
+            # The host fixtures already require MSVC. A normal PowerShell
+            # session need not have run vcvars64.bat before starting CMake.
+            default = runpy.run_path(str(ROOT / "tests/msvc.py"))["DEFAULT_VCVARS"]
+            vcvars = Path(os.environ.get("VCVARS64", default)).resolve()
+            version = vcvars.with_name("Microsoft.VCToolsVersion.default.txt").read_text("utf-8-sig").strip()
+            tool = vcvars.parents[2] / "Tools/MSVC" / version / "bin/Hostx64/x64/nmake.exe"
+            generator = ["-G", "NMake Makefiles", f"-DCMAKE_MAKE_PROGRAM={tool.as_posix()}"]
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp)
+        shutil.copyfile(ROOT / "CMakeLists.txt", source / "CMakeLists.txt")
+        header = Path("components/USBIP/probe_usb_ids.h.in")
+        (source / header).parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / header, source / header)
+        stub = source / "tools/cmake/project.cmake"
+        stub.parent.mkdir(parents=True)
+        # Only replace ESP-IDF's project hook. Exercise the real @ONLY generation.
+        stub.write_text("macro(project name)\n"
+                        "  _project(${name} NONE)\n"
+                        "  set(CONFIG_AIDB_DUAL_USB ${TEST_DUAL})\n"
+                        "endmacro()\n", encoding="ascii")
+        for mode, body, expected in steps:
+            (source / "usb_ids.local.cmake").write_text(body, encoding="ascii")
+            subprocess.run([cmake, "-S", ".", "-B", "build", *generator, f"-DTEST_DUAL={mode}"],
+                           env=dict(os.environ, IDF_PATH=source.as_posix()), cwd=source,
+                           check=True, timeout=60, stdout=subprocess.DEVNULL)
+            want = (source / header).read_text(encoding="ascii")
+            for name, value in zip(("VID", "PID", "DAP_PID", "CDC_PID"), expected):
+                want = want.replace(f"@PROBE_USB_{name}@", value)
+            if (source / "build/probe-config/probe_usb_ids.h").read_text(encoding="ascii") != want:
+                raise SystemExit("USB identity did not follow the new configuration")
+    print("PASS: reused build directory for composite, dual, changed CDC PID and composite")
 
 
 def main():
@@ -79,6 +121,13 @@ def main():
             if (directory / "probe-config/probe_usb_ids.h").exists():
                 raise SystemExit(f"Generated an identity for invalid input: {label}")
             print(f"PASS: rejected {label}")
+
+    check_reconfigure(cmake, [
+        ("OFF", config("0x1234", "0x0001"), ("0x1234", "0x0001", "", "")),
+        ("ON", dual("0x0002", "0x0003"), ("0x1234", "", "0x0002", "0x0003")),
+        ("ON", dual("0x0002", "0x0004"), ("0x1234", "", "0x0002", "0x0004")),
+        ("OFF", config("0x1234", "0x0005"), ("0x1234", "0x0005", "", "")),
+    ])
 
 
 if __name__ == "__main__":

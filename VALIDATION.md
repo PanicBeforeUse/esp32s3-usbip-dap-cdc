@@ -67,7 +67,7 @@ The first command runs isolated host tests with simulated transport, UART, GPIO 
 
 For the [serial checks](tests/check-physical-uart.py) alone, run `python -I -B tests/check-physical-uart.py .`. They check that a debug query or cancellation can be handled after a maximum-size write while data from the previous acknowledged write is still queued. They also compare the serial output byte for byte and verify that synthetic USB IDs agree across the USB/IP device list, import reply and USB device descriptor.
 
-The second command checks that missing or invalid USB IDs stop configuration, even if old values are cached. Neither command requires a board, local USB IDs or Wi-Fi credentials. These simulations cannot establish driver binding, delivery on a physical UART or recovery of an active debug session.
+The second command checks that missing or invalid USB IDs stop configuration, even if old values are cached. It also reuses one CMake build directory while switching from composite to dual, changing the serial PID and switching back. This test simulates the ESP-IDF mode selection and checks the generated header after each change. Neither command requires a board, local USB IDs or Wi-Fi credentials. These simulations cannot establish driver binding, delivery on a physical UART or recovery of an active debug session.
 
 ## Hardware checks for a new build
 

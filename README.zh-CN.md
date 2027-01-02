@@ -127,7 +127,9 @@ if (-not (Test-Path sdkconfig)) {
 | `main/wifi_local.h` | `PROBE_AP_SSID` | 电脑要连接的热点名。默认 `ESP32S3-DAP`，可改为 1–32 字节 |
 | `main/wifi_local.h` | `PROBE_AP_PASSWORD` | 热点口令。去掉行首 `//`，将示例值替换为独立的 8–63 个 ASCII 字符 |
 
-**选择一种模式。** 上面的命令只在 `sdkconfig` 不存在时复制 `sdkconfig.bench`。已有 `sdkconfig` 时，先确认它基于当前的 `sdkconfig.bench`，并备份需要保留的本地设置。只编辑本地副本，保留仓库配置和模板原样。
+**从 v0.2.0 升级。** 上面的命令会保留已有的 `sdkconfig`，旧配置里的 TCP 参数也会保留。请先备份旧文件，再从本版 `sdkconfig.bench` 重新复制一份 `sdkconfig`，按需恢复个人设置。两种模式均应保留 `CONFIG_LWIP_TCP_WND_DEFAULT=23040` 和 `CONFIG_LWIP_TCP_RECVMBOX_SIZE=32`。
+
+**选择一种模式。** 只编辑本地副本，保留仓库配置和模板原样。
 
 - **默认单设备**　保持 `CONFIG_AIDB_DUAL_USB` 关闭，填写 VID 和 `PROBE_USB_PID`，另两个 PID 留空。
 - **双设备**　在 `sdkconfig` 中设置 `CONFIG_AIDB_DUAL_USB=y`（已有该项就替换，否则另起一行添加）。填写 VID 和两个独立 PID，`PROBE_USB_PID` 留空。若沿用旧的编号文件，可对照[编号模板](usb_ids.example.cmake)补齐字段。

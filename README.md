@@ -97,7 +97,9 @@ if (-not (Test-Path sdkconfig)) {
 | `main/wifi_local.h` | `PROBE_AP_SSID` | Wi-Fi network name, 1–32 bytes. Defaults to `ESP32S3-DAP` |
 | `main/wifi_local.h` | `PROBE_AP_PASSWORD` | Remove the leading `//` and replace the example with a unique password of 8–63 ASCII characters |
 
-**Choose a mode.** The commands above copy `sdkconfig.bench` to `sdkconfig` on first use. If `sdkconfig` already exists, back up any local settings you need and verify that it is based on the current profile before building. Keep the tracked profile and templates unchanged.
+**Upgrading from v0.2.0?** The commands above preserve an existing `sdkconfig`, including its old TCP settings. Back it up, make a fresh copy of this revision's `sdkconfig.bench` as `sdkconfig`, then reapply your local settings. Keep `CONFIG_LWIP_TCP_WND_DEFAULT=23040` and `CONFIG_LWIP_TCP_RECVMBOX_SIZE=32` in both modes.
+
+**Choose a mode.** Edit only the local copies. Keep the tracked profile and templates unchanged.
 
 - **Composite (default)** — Leave `CONFIG_AIDB_DUAL_USB` disabled. Set the VID and `PROBE_USB_PID`. Leave the two standalone PIDs blank.
 - **Dual** — Set `CONFIG_AIDB_DUAL_USB=y` in `sdkconfig`. Replace the existing entry or add a new line if absent. Set the VID and both standalone PIDs. Leave `PROBE_USB_PID` blank. If upgrading, check for missing fields against the [USB template](usb_ids.example.cmake).
