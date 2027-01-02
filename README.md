@@ -4,7 +4,7 @@
 
 **Experimental. Choose dual mode for Keil debugging during heavy serial writes.** When we queued large writes back to back, Keil breakpoint checks failed in composite mode. In one case the STM32 stayed halted after exit. Dual mode passed the [concurrent tests](#current-revision), but the STM32 may still miss serial data while halted. Both modes passed routine serial and SWD checks on Windows and in an Ubuntu VM, as well as Keil programming and debugging on Windows.
 
-[Build](#build-the-esp32-s3-firmware) · [Wiring](#wiring) · [Windows](#use-the-probe-on-windows) · [Linux](#use-the-probe-on-linux) · [First checks](#first-checks) · [Baud rates](#changing-the-baud-rate) · [DAP commands](#grouping-dap-commands) · [Troubleshooting](#troubleshooting) · [Validation](VALIDATION.md) · [中文](README.zh-CN.md)
+[Build](#build-the-esp32-s3-firmware) · [Wiring](#wiring) · [Windows](#use-the-probe-on-windows) · [Linux](#use-the-probe-on-linux) · [First checks](#first-checks) · [Baud rates](#changing-the-baud-rate) · [DAP commands](#grouping-dap-commands) · [Troubleshooting](#troubleshooting) · [Validation](VALIDATION.md) · [Releases](https://github.com/PanicBeforeUse/esp32s3-usbip-dap-cdc/releases) · [中文](README.zh-CN.md)
 
 ## When this helps
 

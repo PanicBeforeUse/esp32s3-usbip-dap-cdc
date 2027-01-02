@@ -6,7 +6,7 @@
 
 **连续向目标板写入大块串口数据时，建议用双设备模式调试。** 本版两种模式均通过 Windows 和 Ubuntu 虚拟机的串口收发与 SWD 读取检查，也在 Windows 上完成了常规 Keil 下载和调试。连续大块写入期间，默认模式的 Keil 断点检查失败，退出调试后 STM32 可能仍停机。双设备通过了这项[并发测试](#本版实测)，但 STM32 停机期间仍可能丢失串口数据。
 
-[首次安装](#首次安装) · [已有探针](#接线) · [Windows 连接](#连接探针) · [Linux 连接](#linux-连接) · [验证收发与下载](#首次验证) · [常见问题](#常见问题) · [实测范围](VALIDATION.md) · [English](README.md)
+[首次安装](#首次安装) · [已有探针](#接线) · [Windows 连接](#连接探针) · [Linux 连接](#linux-连接) · [验证收发与下载](#首次验证) · [常见问题](#常见问题) · [实测范围](VALIDATION.md) · [版本发布](https://github.com/PanicBeforeUse/esp32s3-usbip-dap-cdc/releases) · [English](README.md)
 
 ## 什么时候用
 
