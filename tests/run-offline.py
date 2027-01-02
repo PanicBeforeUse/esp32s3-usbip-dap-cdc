@@ -31,6 +31,17 @@ CASES = {
     "usbip-control": ("EP0 unsupported", "SWO and unsupported", "invalid bus IDs",
                       "EP1 requires active configuration", "device descriptor, configuration"),
     "bulk-out-length": ("exact 48-byte OUT",),
+    "dual-sessions": ("dual startup rollback", "exact bus IDs", "DAP late acknowledgement",
+                      "both import orders", "association rollover", "CDC socket error probe",
+                      "legacy DAP owner"),
+    "dual-descriptors": ("two synthetic probes, stage 1 identity",),
+    "dual-urbs": ("CDC control IF0", "Same seqnum", "Failed CDC send", "CDC reconnect",
+                  "DAP Queue/Execute", "Failed DAP send", "DAP reconnect",
+                  "CDC socket loss while second 64 KiB OUT blocked, 0 B in FIFO",
+                  "CDC socket loss while second 64 KiB OUT blocked, 128 B in FIFO",
+                  "CDC DTR drain", "CDC OUT cancellation", "DAP atomic",
+                  "DAP invalid configuration", "DAP identity", "CDC connection refuses",
+                  "DAP connection refuses"),
 }
 
 

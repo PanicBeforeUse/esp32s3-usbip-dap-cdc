@@ -12,6 +12,7 @@ if not __debug__:
 compile_fixture = run_path(str(Path(__file__).with_name("msvc.py")))["compile_fixture"]
 # Synthetic host-test data, never used by the firmware build.
 TEST_IDS = (0x1A2B, 0x3C4D)
+DUAL_IDS = (0x1A2B, 0x5E6F, 0x7A8B)
 PREFIX = r"""
 #ifdef NDEBUG
 #error This fixture requires active C assertions.
@@ -157,13 +158,19 @@ def function(source, declaration):
     return source[start:source.index("\n}", start) + 2] + "\n"
 
 
+def write_usb_ids(firmware, directory, *, dual=False):
+    template = firmware / "components/USBIP/probe_usb_ids.h.in"
+    identity = template.read_text(encoding="ascii")
+    keys = ("VID", "DAP_PID", "CDC_PID") if dual else ("VID", "PID")
+    for key, value in zip(keys, DUAL_IDS if dual else TEST_IDS):
+        identity = identity.replace(f"@PROBE_USB_{key}@", f"0x{value:04X}")
+    (directory / "probe_usb_ids.h").write_text(identity, encoding="ascii")
+
+
 def build(firmware, directory, support="", entry=RUN):
     usb = firmware / "components/USBIP"
     main = firmware / "main"
-    identity = (usb / "probe_usb_ids.h.in").read_text(encoding="ascii")
-    for key, value in zip(("VID", "PID"), TEST_IDS):
-        identity = identity.replace(f"@PROBE_USB_{key}@", f"0x{value:04X}")
-    (directory / "probe_usb_ids.h").write_text(identity, encoding="ascii")
+    write_usb_ids(firmware, directory)
     shim = directory / "components/USBIP"
     shim.mkdir(parents=True)
     (directory / "main").mkdir(exist_ok=True)
@@ -217,19 +224,19 @@ IMPORT = bytes.fromhex("0111800300000000") + b"1-1".ljust(32, b"\x00")
 LIST = bytes.fromhex("0111800500000000")
 
 
-def submit(seq, endpoint, incoming, data=0, setup=bytes(8)):
+def submit(seq, endpoint, incoming, data=0, setup=bytes(8), *, device=DEVICE):
     length = data if isinstance(data, int) else len(data)
-    header = struct.pack("!10I8s", 1, seq, DEVICE, incoming, endpoint, 0, length, 0, 0xffffffff, 0, setup)
+    header = struct.pack("!10I8s", 1, seq, device, incoming, endpoint, 0, length, 0, 0xffffffff, 0, setup)
     return header + (b"" if isinstance(data, int) else data)
 
 
-def control(seq, kind, command, value=0, index=0, length=0, payload=b""):
+def control(seq, kind, command, value=0, index=0, length=0, payload=b"", *, device=DEVICE):
     return submit(seq, 0, kind >> 7, length if kind & 0x80 else payload,
-                  struct.pack("<BBHHH", kind, command, value, index, length))
+                  struct.pack("<BBHHH", kind, command, value, index, length), device=device)
 
 
-def unlink(seq, target):
-    return struct.pack("!12I", 2, seq, DEVICE, 0, 0, target, 0, 0, 0, 0, 0, 0)
+def unlink(seq, target, *, device=DEVICE):
+    return struct.pack("!12I", 2, seq, device, 0, 0, target, 0, 0, 0, 0, 0, 0)
 
 
 def completion(seq, status=0, data=b"", length=None, link=False):
